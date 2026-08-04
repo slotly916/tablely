@@ -38,7 +38,7 @@ export default function Impressum() {
 
         <Section title="Kontakt">
           <Row label="Telefon" value="+43 660 110 9224" />
-          <Row label="E-Mail" value="info@mkd-agentur.at" />
+          <Row label="E-Mail" value="michael@tablely.at" />
           <Row label="Website" value="https://tablely.at" />
         </Section>
 
