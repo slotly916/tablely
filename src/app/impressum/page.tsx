@@ -38,10 +38,10 @@ export default function Impressum() {
 
         <Section title="Kontakt">
           <Row label="Telefon" value="+43 660 110 9224" />
-          <Row label="E-Mail" value="michael@tablely.at" />
-          <Row label="Website" value="https://tablely.at" />
+          <Row label="E-Mail" value="michael@butlery.at" />
+          <Row label="Website" value="https://butlery.at" />
         </Section>
-
+        
         <Section title="Umsatzsteuer">
           <p style={{fontSize:"15px",color:"#6B6B80",lineHeight:1.7,fontWeight:300}}>
             Als Kleinunternehmer im Sinne des § 6 Abs. 1 Z 27 UStG wird keine Umsatzsteuer berechnet. Es gilt die Kleinunternehmerregelung.
