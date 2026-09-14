@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import Toast, { useToast, errorText } from "@/components/Toast";
 
-const ADMIN_EMAIL = "michael@tablely.at";
+const ADMIN_EMAIL = "michael@butlery.at";
 
 type Restaurant = {
   id: string;

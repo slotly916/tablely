@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-const ADMIN_EMAIL = "michael@tablely.at";
+const ADMIN_EMAIL = "michael@butlery.at";
 
 export async function middleware(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
@@ -59,7 +59,7 @@ export async function middleware(request: NextRequest) {
 
   const isAdminRoute = path.startsWith("/admin");
 
-  // Admin Route — nur michael@tablely.at
+  // Admin Route — nur michael@butlery.at
   if (isAdminRoute) {
     if (!user) {
       return NextResponse.redirect(new URL("/login", request.url));
