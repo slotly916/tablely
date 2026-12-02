@@ -1,11 +1,18 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import Toast, { useToast, errorText } from "@/components/Toast";
 import WeatherPanel from "@/components/WeatherPanel";
+import DashboardShell from "@/components/DashboardShell";
+import {
+  Btn, IconBtn, Icon, Field, Dialog, ConfirmDialog, type ConfirmState,
+  StatusText, Channel, channelLabel, DevBadge, ListSkeleton, EmptyState, ErrorPage,
+  fmtDateLong, fmtDateShort, persons, todayLocal, shiftDate,
+} from "@/components/DashboardUi";
 import { BUFFER_CHANNEL, bufferReservationsOn, isBufferReservation, tableIdsOf } from "@/lib/weatherBuffer";
+import { timeToMinutes, minutesToTime, reservedTableIds, isTableOccupied, suggestTables, capacityOf, tableNames } from "@/lib/tables";
 
 type Reservation = {
   id: string;
@@ -48,41 +55,15 @@ type Restaurant = {
 };
 
 const CHANNELS = [
-  { key: "all", label: "Alle" },
+  { key: "all", label: "Alle Kanäle" },
   { key: "online", label: "Online" },
   { key: "whatsapp", label: "WhatsApp" },
   { key: "phone", label: "Telefon" },
   { key: "walkin", label: "Walk-in" },
+  { key: "pending", label: "Nur ausstehende" },
 ];
 
-const STATUS_COLORS: Record<string, { bg: string; color: string; border: string }> = {
-  confirmed:  { bg: "rgba(52,211,153,.12)",  color: "#34D399", border: "rgba(52,211,153,.25)" },
-  pending:    { bg: "rgba(251,191,36,.12)",   color: "#FCD34D", border: "rgba(251,191,36,.25)" },
-  cancelled:  { bg: "rgba(239,68,68,.12)",    color: "#F87171", border: "rgba(239,68,68,.25)" },
-  completed:  { bg: "rgba(99,102,241,.12)",   color: "#818CF8", border: "rgba(99,102,241,.25)" },
-};
-
-const CHANNEL_COLORS: Record<string, { bg: string; color: string }> = {
-  online:    { bg: "rgba(99,102,241,.15)",   color: "#818CF8" },
-  whatsapp:  { bg: "rgba(37,211,102,.15)",   color: "#25D366" },
-  phone:     { bg: "rgba(255,92,53,.15)",    color: "#FF5C35" },
-  walkin:    { bg: "rgba(251,191,36,.15)",   color: "#FCD34D" },
-};
-
-function timeToMinutes(t: string) {
-  const [h, m] = t.split(":").map(Number);
-  return h * 60 + m;
-}
-
-function minutesToTime(m: number) {
-  return `${Math.floor(m/60).toString().padStart(2,"0")}:${(m%60).toString().padStart(2,"0")}`;
-}
-
-function getTableIdsFromRes(r: Reservation): string[] {
-  if (r.table_ids && r.table_ids.length > 0) return r.table_ids;
-  if (r.table_id) return [r.table_id];
-  return [];
-}
+type Phase = "past" | "now" | "next";
 
 export default function Dashboard() {
   const router = useRouter();
@@ -96,21 +77,28 @@ export default function Dashboard() {
   const { toast, showError, showSuccess, closeToast } = useToast();
   const [view, setView] = useState<"list"|"tables">("list");
   const [filterChannel, setFilterChannel] = useState("all");
-  const [filterDate, setFilterDate] = useState(new Date().toISOString().split("T")[0]);
+  const [search, setSearch] = useState("");
+  const [filterDate, setFilterDate] = useState(todayLocal());
+  // Walk-in
   const [showWalkin, setShowWalkin] = useState(false);
   const [walkinParty, setWalkinParty] = useState("2");
-  const [walkinDate, setWalkinDate] = useState(new Date().toISOString().split("T")[0]);
-  const [walkinTime, setWalkinTime] = useState("19:00");
+  const [walkinDate, setWalkinDate] = useState(todayLocal());
+  const [walkinTime, setWalkinTime] = useState(() => minutesToTime(Math.ceil((new Date().getHours() * 60 + new Date().getMinutes()) / 15) * 15));
   const [walkinPhone, setWalkinPhone] = useState("");
-  const [suggestedTable, setSuggestedTable] = useState<Table | null>(null);
-  const [suggestedCombo, setSuggestedCombo] = useState<{tables: Table[]; totalCapacity: number} | null>(null);
   const [walkinName, setWalkinName] = useState("");
+  // null = Vorschlag verwenden, [] = bewusst ohne Tisch, sonst eigene Auswahl.
+  const [walkinChoice, setWalkinChoice] = useState<string[] | null>(null);
   const [savingWalkin, setSavingWalkin] = useState(false);
+  // Details
   const [selectedRes, setSelectedRes] = useState<Reservation | null>(null);
+  const [assignIds, setAssignIds] = useState<string[] | null>(null);
+  const [savingAssign, setSavingAssign] = useState(false);
   const [newPendingRes, setNewPendingRes] = useState<Reservation | null>(null);
   const [cancelledNotice, setCancelledRes] = useState<Reservation | null>(null);
   const [confirmingRes, setConfirmingRes] = useState(false);
-  // Wetter-Spalte rechts: ein- und ausklappbar, Entscheidung wird gemerkt.
+  const [confirm, setConfirm] = useState<ConfirmState>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  // Wetter rechts: ein- und ausklappbar, Entscheidung wird gemerkt.
   const [showWeather, setShowWeather] = useState(true);
   useEffect(() => {
     try { if (localStorage.getItem("butlery_weather_rail") === "0") setShowWeather(false); } catch {}
@@ -122,25 +110,21 @@ export default function Dashboard() {
       return next;
     });
   }
+  // Minute-Takt fuer "jetzt" (Gruppen, Naechste Ankunft, Jetzt-Linie).
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick(x => x + 1), 60000);
+    return () => clearInterval(t);
+  }, []);
 
   const stayDuration = restaurant?.stay_duration || 150;
-
-  // Dieselben Marken-Token wie Landing und Buchungsseite. Das Dashboard lief
-  // vorher auf einem eigenen, waermeren Satz (#F5F0EB / #EDE8E3 / #6B6B80) —
-  // zwei Systeme in einem Produkt (§16.4 Familiarity: was gleich aussieht,
-  // muss auch gleich sein).
-  const bg = "#F5F6F8";
-  const surface = "#FFFFFF";
-  const border = "#E6E8EC";
-  const text = "#1A1A2E";
-  const muted = "#5F5F73";
-  const sidebarBg = "#1A1A2E";
+  const largeThreshold = restaurant?.large_group_threshold || 15;
 
   // Auto-complete reservations
   useEffect(() => {
     const interval = setInterval(async () => {
       const now = new Date();
-      const todayStr = now.toISOString().split("T")[0];
+      const todayStr = todayLocal();
       const nowMins = now.getHours() * 60 + now.getMinutes();
       const supabase = createClient();
       reservations.forEach(async (r) => {
@@ -232,7 +216,7 @@ export default function Dashboard() {
       .from("opening_hours").select("*").eq("restaurant_id", rest.id).order("day_of_week");
     if (hrsErr) {
       console.error("Öffnungszeiten laden fehlgeschlagen:", hrsErr);
-      showError(errorText("Die Öffnungszeiten konnten nicht geladen werden — die Wetter-Empfehlung steht deshalb nicht zur Verfügung.", hrsErr));
+      showError(errorText("Die Öffnungszeiten konnten nicht geladen werden. Die Wetter-Empfehlung steht deshalb nicht zur Verfügung.", hrsErr));
     }
     setOpeningHours(hrs || []);
 
@@ -251,7 +235,6 @@ export default function Dashboard() {
     (channel as any).on(
       "postgres_changes",
       { event: "*", schema: "public", table: "reservations" },
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (payload: { eventType: string; new: Reservation; old: Reservation }) => {
         const row = payload.new;
         if (!row || row.restaurant_id !== restaurant?.id) return;
@@ -288,6 +271,17 @@ export default function Dashboard() {
     router.push("/login");
   }
 
+  async function notifyGuest(res: Reservation, message: string) {
+    if (!(res.guest_phone && res.channel === "whatsapp")) return;
+    try {
+      await fetch("/api/whatsapp-notify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: res.guest_phone, message }),
+      });
+    } catch {}
+  }
+
   async function confirmReservation(res: Reservation) {
     setConfirmingRes(true);
     const supabase = createClient();
@@ -299,20 +293,11 @@ export default function Dashboard() {
       return;
     }
     setReservations(prev => prev.map(r => r.id === res.id ? { ...r, status: "confirmed" } : r));
-    if (res.guest_phone && res.channel === "whatsapp") {
-      try {
-        await fetch("/api/whatsapp-notify", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            phone: res.guest_phone,
-            message: `Deine Reservierung bei ${restaurant?.name} wurde bestätigt!\n\n${new Date(res.date).toLocaleDateString("de-AT", {weekday:"long",day:"numeric",month:"long"})}\n${res.time.slice(0,5)} Uhr\n${res.party_size} ${res.party_size===1?"Person":"Personen"}\n\nWir freuen uns auf dich!`,
-          }),
-        });
-      } catch {}
-    }
+    await notifyGuest(res,
+      `Servus ${res.guest_name}, deine Reservierung bei ${restaurant?.name} ist bestätigt.\n\n${fmtDateLong(res.date)}\n${res.time.slice(0,5)} Uhr\n${persons(res.party_size)}\n\nLiebe Grüße\n${restaurant?.name}`);
     setNewPendingRes(null);
     setConfirmingRes(false);
+    showSuccess(`${res.guest_name} bestätigt.`);
   }
 
   async function cancelReservation(res: Reservation) {
@@ -326,20 +311,11 @@ export default function Dashboard() {
       return;
     }
     setReservations(prev => prev.map(r => r.id === res.id ? { ...r, status: "cancelled" } : r));
-    if (res.guest_phone && res.channel === "whatsapp") {
-      try {
-        await fetch("/api/whatsapp-notify", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            phone: res.guest_phone,
-            message: `Deine Reservierungsanfrage bei ${restaurant?.name} für den ${new Date(res.date).toLocaleDateString("de-AT")} um ${res.time.slice(0,5)} Uhr konnte leider nicht bestätigt werden.\n\nBitte kontaktiere uns direkt für einen alternativen Termin.`,
-          }),
-        });
-      } catch {}
-    }
+    await notifyGuest(res,
+      `Servus ${res.guest_name}, deine Reservierungsanfrage bei ${restaurant?.name} für ${fmtDateLong(res.date)} um ${res.time.slice(0,5)} Uhr kann leider nicht bestätigt werden.\n\nBitte melde dich direkt bei uns für einen anderen Termin.\n\nLiebe Grüße\n${restaurant?.name}`);
     setNewPendingRes(null);
     setConfirmingRes(false);
+    showSuccess(`${res.guest_name} abgelehnt.`);
   }
 
   async function updateStatus(id: string, status: string): Promise<void> {
@@ -351,6 +327,25 @@ export default function Dashboard() {
       return;
     }
     setReservations(prev => prev.map(r => r.id === id ? { ...r, status } : r));
+    showSuccess(status === "cancelled" ? "Reservierung storniert." : status === "completed" ? "Als abgeschlossen markiert." : "Status geändert.");
+  }
+
+  async function assignTables(res: Reservation, ids: string[]): Promise<void> {
+    setSavingAssign(true);
+    const supabase = createClient();
+    const { error } = await supabase.from("reservations")
+      .update({ table_id: ids[0] || null, table_ids: ids })
+      .eq("id", res.id);
+    setSavingAssign(false);
+    if (error) {
+      console.error("Tisch zuweisen fehlgeschlagen:", error);
+      showError(errorText("Der Tisch konnte nicht zugewiesen werden.", error));
+      return;
+    }
+    setReservations(prev => prev.map(r => r.id === res.id ? { ...r, table_id: ids[0] || null, table_ids: ids } : r));
+    setSelectedRes(prev => prev && prev.id === res.id ? { ...prev, table_id: ids[0] || null, table_ids: ids } : prev);
+    setAssignIds(null);
+    showSuccess(ids.length ? `${tableNames(ids, tables)} zugewiesen.` : "Tischzuweisung entfernt.");
   }
 
   async function deleteReservation(id: string): Promise<void> {
@@ -363,6 +358,7 @@ export default function Dashboard() {
     }
     setReservations(prev => prev.filter(r => r.id !== id));
     setSelectedRes(null);
+    showSuccess("Reservierung gelöscht.");
   }
 
   async function deleteAllCancelled(): Promise<void> {
@@ -379,76 +375,28 @@ export default function Dashboard() {
     showSuccess(`${cancelledIds.length} stornierte Reservierung${cancelledIds.length > 1 ? "en" : ""} gelöscht.`);
   }
 
-  function suggestTable() {
-    const party = parseInt(walkinParty);
-    const resOnDay = reservations.filter(r => r.date === walkinDate && r.status !== "cancelled");
-    const walkinMins = timeToMinutes(walkinTime);
-
-    function isTableOccupied(tableId: string): boolean {
-      return resOnDay.some(r => {
-        const blockedIds = getTableIdsFromRes(r);
-        if (!blockedIds.includes(tableId)) return false;
-        const start = timeToMinutes(r.time);
-        const end = start + stayDuration;
-        return walkinMins < end && walkinMins + stayDuration > start;
-      });
-    }
-
-    // 1. Einzeltisch
-    const singleTable = tables
-      .filter(t => t.capacity >= party && !isTableOccupied(t.id))
-      .sort((a, b) => a.capacity - b.capacity)[0];
-
-    if (singleTable) {
-      setSuggestedTable(singleTable);
-      setSuggestedCombo(null);
-      return;
-    }
-
-    // 2. Tischkombination
-    for (const t of tables) {
-      if (!t.combinable_with || t.combinable_with.length === 0) continue;
-      if (isTableOccupied(t.id)) continue;
-      const combinableTables = t.combinable_with
-        .map(id => tables.find(tab => tab.id === id))
-        .filter(Boolean) as Table[];
-      const allFree = combinableTables.every(ct => !isTableOccupied(ct.id));
-      if (!allFree) continue;
-      const totalCapacity = t.capacity + combinableTables.reduce((sum, ct) => sum + ct.capacity, 0);
-      if (totalCapacity >= party) {
-        setSuggestedTable(null);
-        setSuggestedCombo({ tables: [t, ...combinableTables], totalCapacity });
-        return;
-      }
-    }
-
-    setSuggestedTable(null);
-    setSuggestedCombo(null);
-  }
+  /* ---- Walk-in: Vorschlag laeuft automatisch mit den Eingaben ---------- */
+  const walkinPartyNum = parseInt(walkinParty) || 0;
+  const isLargeWalkin = walkinPartyNum >= largeThreshold;
+  const walkinSuggestion = useMemo(
+    () => (showWalkin && !isLargeWalkin ? suggestTables(tables, reservations, walkinDate, walkinTime, walkinPartyNum, stayDuration) : null),
+    [showWalkin, isLargeWalkin, tables, reservations, walkinDate, walkinTime, walkinPartyNum, stayDuration]
+  );
+  const walkinTableIds = walkinChoice ?? (walkinSuggestion ? walkinSuggestion.tables.map(t => t.id) : []);
+  const walkinCapacity = capacityOf(tables.filter(t => walkinTableIds.includes(t.id)));
 
   async function saveWalkin() {
-    if (!walkinName || !restaurant) return;
+    if (!walkinName.trim() || !restaurant) return;
     setSavingWalkin(true);
     const supabase = createClient();
-    const party = parseInt(walkinParty);
-    const threshold = restaurant.large_group_threshold || 15;
-
-    let tableIds: string[] = [];
-    let status = "confirmed";
-
-    if (party >= threshold) {
-      status = "pending";
-    } else {
-      tableIds = suggestedCombo
-        ? suggestedCombo.tables.map(t => t.id)
-        : suggestedTable ? [suggestedTable.id] : [];
-    }
+    const tableIds = isLargeWalkin ? [] : walkinTableIds;
+    const status = isLargeWalkin ? "pending" : "confirmed";
 
     const { error } = await supabase.from("reservations").insert([{
       restaurant_id: restaurant.id,
-      guest_name: walkinName,
+      guest_name: walkinName.trim(),
       guest_phone: walkinPhone || null,
-      party_size: party,
+      party_size: walkinPartyNum,
       date: walkinDate,
       time: walkinTime,
       table_id: tableIds[0] || null,
@@ -463,26 +411,47 @@ export default function Dashboard() {
       return;
     }
     await loadData();
-    showSuccess(`${walkinName} wurde eingetragen.`);
-    setShowWalkin(false);
-    setSuggestedTable(null);
-    setSuggestedCombo(null);
-    setWalkinName("");
-    setWalkinPhone("");
+    showSuccess(tableIds.length ? `${walkinName.trim()} eingetragen, ${tableNames(tableIds, tables)}.` : `${walkinName.trim()} eingetragen.`);
+    closeWalkin();
     setSavingWalkin(false);
   }
 
-  const today = new Date().toISOString().split("T")[0];
+  function openWalkin() {
+    setWalkinDate(filterDate);
+    setWalkinTime(minutesToTime(Math.ceil((new Date().getHours() * 60 + new Date().getMinutes()) / 15) * 15));
+    setWalkinChoice(null);
+    setShowWalkin(true);
+  }
+
+  function closeWalkin() {
+    setShowWalkin(false);
+    setWalkinChoice(null);
+    setWalkinName("");
+    setWalkinPhone("");
+    setWalkinParty("2");
+  }
+
+  const today = todayLocal();
+  const nowMinutes = new Date().getHours() * 60 + new Date().getMinutes();
+  void tick;
+
   // Schlechtwetter-Puffer (channel 'system') sind keine Gast-Reservierungen:
   // sie tauchen weder in der Liste noch in den Zaehlungen auf, sondern nur als
-  // kompakte Puffer-Markierung.
+  // Markierung in der Tischkarte und unter Eingreifen.
   const guestRes = reservations.filter(r => !isBufferReservation(r));
   const todayRes = guestRes.filter(r => r.date === today);
+  const query = search.trim().toLowerCase();
   const filteredRes = guestRes.filter(r => {
-    if (filterChannel === "pending") return r.status === "pending";
-    const matchDate = r.date === filterDate;
-    const matchChannel = filterChannel === "all" || r.channel === filterChannel;
-    return matchDate && matchChannel;
+    if (filterChannel === "pending") { if (r.status !== "pending") return false; }
+    else {
+      if (r.date !== filterDate) return false;
+      if (filterChannel !== "all" && r.channel !== filterChannel) return false;
+    }
+    if (query) {
+      const hay = `${r.guest_name} ${r.guest_phone || ""} ${r.notes || ""}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
   });
 
   const bufferRes = bufferReservationsOn(reservations, filterDate);
@@ -504,7 +473,7 @@ export default function Dashboard() {
       return;
     }
     setReservations(prev => prev.filter(r => !(r.date === date && isBufferReservation(r))));
-    showSuccess("Schlechtwetter-Puffer aufgehoben — die Tische sind wieder buchbar.");
+    showSuccess("Schlechtwetter-Puffer aufgehoben. Die Tische sind wieder buchbar.");
   }
 
   const stats = {
@@ -515,13 +484,10 @@ export default function Dashboard() {
     walkin: todayRes.filter(r => r.channel === "walkin").length,
     pending: guestRes.filter(r => r.status === "pending").length,
   };
-
   const cancelledCount = guestRes.filter(r => r.status === "cancelled").length;
 
   // Zeitachse der Tischkarte aus den echten Oeffnungszeiten des gewaehlten
-  // Tages. Vorher lief sie fest von 12:00 bis 22:00 — wer um 11 oeffnet oder
-  // bis 1 Uhr offen hat, sah seine Reservierungen ausserhalb der Achse.
-  // day_of_week ist 0 = Montag (siehe CLAUDE.md).
+  // Tages. day_of_week ist 0 = Montag (siehe CLAUDE.md).
   const axisDayIdx = (new Date(`${filterDate}T00:00:00`).getDay() + 6) % 7;
   const axisHour = openingHours.find(h => h.day_of_week === axisDayIdx);
   const axisClosed = !axisHour || axisHour.is_closed;
@@ -532,800 +498,683 @@ export default function Dashboard() {
   const axisSpan = Math.max(60, axisEnd - axisStart);
   const axisTicks: number[] = [];
   for (let m = Math.ceil(axisStart / 60) * 60; m <= axisEnd; m += 60) axisTicks.push(m);
-
-  const nowMinutes = new Date().getHours() * 60 + new Date().getMinutes();
   const showNowLine = filterDate === today && nowMinutes >= axisStart && nowMinutes <= axisEnd;
 
   function getTableReservations(tableId: string) {
-    return filteredRes.filter(r => r.status !== "cancelled" && getTableIdsFromRes(r).includes(tableId));
+    return filteredRes.filter(r => r.status !== "cancelled" && reservedTableIds(r).includes(tableId));
+  }
+  function namesFor(r: Reservation): string {
+    return tableNames(reservedTableIds(r), tables);
   }
 
-  function getTableNamesForRes(r: Reservation): string {
-    const ids = getTableIdsFromRes(r);
-    if (ids.length === 0) return "";
-    return ids.map(id => tables.find(t => t.id === id)?.name).filter(Boolean).join(" + ");
+  /* ---- Nur Darstellung ------------------------------------------------- */
+  const isToday = filterDate === today;
+  const pendingView = filterChannel === "pending";
+  const activeToday = todayRes.filter(r => r.status !== "cancelled");
+  const guestsToday = activeToday.reduce((sum, r) => sum + (r.party_size || 0), 0);
+  const occupiedTables = new Set(activeToday.flatMap(r => reservedTableIds(r)).filter(id => tables.some(t => t.id === id)));
+  const nextArrival = activeToday
+    .filter(r => r.status !== "completed" && timeToMinutes(r.time) >= nowMinutes)
+    .sort((a, b) => timeToMinutes(a.time) - timeToMinutes(b.time))[0];
+  const inHouse = activeToday.filter(r => {
+    const s = timeToMinutes(r.time);
+    return r.status === "confirmed" && nowMinutes >= s && nowMinutes < s + stayDuration;
+  });
+  const channelLine = [
+    stats.online ? `${stats.online} Online` : "",
+    stats.whatsapp ? `${stats.whatsapp} WhatsApp` : "",
+    stats.phone ? `${stats.phone} Telefon` : "",
+    stats.walkin ? `${stats.walkin} Walk-in` : "",
+  ].filter(Boolean).join(" · ");
+
+  function phaseOf(r: Reservation): Phase {
+    if (!isToday || pendingView) return "next";
+    if (r.status === "completed") return "past";
+    const start = timeToMinutes(r.time);
+    const end = start + stayDuration;
+    if (nowMinutes >= end) return "past";
+    if (nowMinutes >= start) return "now";
+    return "next";
+  }
+  const groups = ([
+    { phase: "past" as Phase, label: "Vorbei" },
+    { phase: "now" as Phase, label: "Jetzt im Haus" },
+    { phase: "next" as Phase, label: "Kommt noch" },
+  ]).map(g => ({ ...g, rows: filteredRes.filter(r => phaseOf(r) === g.phase) })).filter(g => g.rows.length > 0);
+  const showGroups = isToday && !pendingView && groups.length > 1;
+
+  const pendingTasks = guestRes
+    .filter(r => r.status === "pending")
+    .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+
+  /* ---- Rueckfragen ------------------------------------------------------ */
+  function askCancel(res: Reservation) {
+    setConfirm({
+      title: "Anfrage ablehnen?",
+      text: `${res.guest_name}, ${persons(res.party_size)} am ${fmtDateLong(res.date)} um ${res.time.slice(0,5)} Uhr. ${res.channel === "whatsapp" && res.guest_phone ? "Der Gast bekommt eine Absage per WhatsApp." : "Die Anfrage wird als storniert markiert."}`,
+      confirmLabel: "Ablehnen",
+      danger: true,
+      onConfirm: async () => {
+        setConfirmBusy(true);
+        await cancelReservation(res);
+        setConfirmBusy(false);
+        setConfirm(null);
+        setSelectedRes(null);
+      },
+    });
+  }
+  function askStorno(res: Reservation) {
+    setConfirm({
+      title: "Reservierung stornieren?",
+      text: `${res.guest_name}, ${persons(res.party_size)} am ${fmtDateLong(res.date)} um ${res.time.slice(0,5)} Uhr. Der Tisch wird wieder frei, der Gast wird nicht automatisch informiert.`,
+      confirmLabel: "Stornieren",
+      danger: true,
+      onConfirm: async () => {
+        setConfirmBusy(true);
+        await updateStatus(res.id, "cancelled");
+        setConfirmBusy(false);
+        setConfirm(null);
+        setSelectedRes(null);
+      },
+    });
+  }
+  function askDelete(res: Reservation) {
+    setConfirm({
+      title: "Reservierung endgültig löschen?",
+      text: `${res.guest_name} am ${fmtDateLong(res.date)} wird aus der Liste entfernt. Das lässt sich nicht rückgängig machen.`,
+      confirmLabel: "Löschen",
+      danger: true,
+      onConfirm: async () => {
+        setConfirmBusy(true);
+        await deleteReservation(res.id);
+        setConfirmBusy(false);
+        setConfirm(null);
+        setCancelledRes(null);
+      },
+    });
+  }
+  function askDeleteAllCancelled() {
+    setConfirm({
+      title: `${cancelledCount} stornierte Reservierung${cancelledCount > 1 ? "en" : ""} löschen?`,
+      text: "Alle als storniert markierten Einträge werden endgültig entfernt. Bestätigte und ausstehende Reservierungen bleiben.",
+      confirmLabel: "Endgültig löschen",
+      danger: true,
+      onConfirm: async () => {
+        setConfirmBusy(true);
+        await deleteAllCancelled();
+        setConfirmBusy(false);
+        setConfirm(null);
+      },
+    });
   }
 
+  function openDetails(r: Reservation) {
+    setAssignIds(null);
+    setSelectedRes(r);
+  }
+
+  const subtitle = `${new Date().toLocaleDateString("de-AT", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}${restaurant ? ` · ${restaurant.name}` : ""}`;
+
+  /* ---- Ladezustand ------------------------------------------------------ */
   if (loading) return (
-    <div style={{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",background:"#F5F0EB",fontFamily:"var(--font-sans)",flexDirection:"column",gap:"12px"}}>
-      <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
-      <div style={{width:"24px",height:"24px",borderRadius:"50%",border:"2px solid rgba(0,0,0,.1)",borderTopColor:"#FF5C35",animation:"spin 0.7s linear infinite"}}/>
-      <div style={{color:"#6B6B80",fontSize:"13px"}}>Wird geladen...</div>
-    </div>
+    <DashboardShell title="Heute" subtitle={subtitle}>
+      <div className="stats" aria-hidden="true">
+        {[0,1,2,3].map(i => (
+          <div key={i} className="stat">
+            <div className="sk" style={{ height: 11, width: 100, marginBottom: 10 }} />
+            <div className="sk" style={{ height: 22, width: 56 }} />
+          </div>
+        ))}
+      </div>
+      <div className="db-grid">
+        <div className="area-list"><ListSkeleton rows={7} /></div>
+        <div className="area-side">
+          <div className="side-head"><span className="side-title">Eingreifen</span></div>
+          <div className="panel-skel"><div className="sk" style={{ height: 12, width: "70%" }} /></div>
+        </div>
+      </div>
+      <span className="sr-only" role="status">Dashboard wird geladen</span>
+    </DashboardShell>
   );
 
   if (loadError) return (
-    <div style={{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",background:"#F5F0EB",fontFamily:"var(--font-sans)",padding:"24px"}}>
-      <div style={{background:"#fff",border:"1px solid #EDE8E3",borderRadius:"16px",padding:"32px",maxWidth:"460px",width:"100%",textAlign:"center"}}>
-        <div style={{width:"52px",height:"52px",borderRadius:"50%",background:"#FEE8E8",border:"1px solid rgba(226,75,74,.25)",display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 16px"}}>
-          <svg width="22" height="22" viewBox="0 0 22 22" fill="none"><circle cx="11" cy="11" r="9" stroke="#E24B4A" strokeWidth="1.6"/><path d="M11 6.5v5.5M11 15v.5" stroke="#E24B4A" strokeWidth="1.8" strokeLinecap="round"/></svg>
-        </div>
-        <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"20px",fontWeight:700,color:"#1A1A2E",marginBottom:"8px"}}>Dashboard konnte nicht geladen werden</h2>
-        <p style={{fontSize:"13px",color:"#6B6B80",lineHeight:1.6,marginBottom:"20px"}}>{loadError}</p>
-        <button onClick={() => { setLoading(true); loadData(); }} style={{
-          padding:"11px 24px",borderRadius:"10px",background:"#FF5C35",border:"none",color:"#fff",
-          fontSize:"14px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",
-        }}>Erneut versuchen</button>
-      </div>
-    </div>
+    <ErrorPage title="Dashboard konnte nicht geladen werden" text={loadError} onRetry={() => { setLoading(true); loadData(); }} />
   );
 
+  const selectedIds = selectedRes ? (assignIds ?? reservedTableIds(selectedRes)) : [];
+  const assignChanged = !!selectedRes && assignIds !== null && assignIds.join("|") !== reservedTableIds(selectedRes).join("|");
+
   return (
-    <div style={{minHeight:"100vh",background:bg,fontFamily:"var(--font-sans)",display:"flex"}}>
-      <Toast toast={toast} onClose={closeToast}/>
-      <style>{`
-        /* Playfair kommt aus next/font (--font-playfair) — kein zweiter Ladeweg. */
-        *{box-sizing:border-box;margin:0;padding:0;}
-        @keyframes spin{to{transform:rotate(360deg)}}
-        @keyframes slideIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
-        @keyframes pulseGlow{0%,100%{box-shadow:0 0 0 0 rgba(252,211,77,.4)}50%{box-shadow:0 0 0 8px rgba(252,211,77,0)}}
+    <DashboardShell
+      title="Heute"
+      subtitle={subtitle}
+      restaurantName={restaurant?.name}
+      slug={restaurant?.slug}
+      onLogout={handleLogout}
+      actions={
+        <>
+          <div className="seg" role="group" aria-label="Tag wählen">
+            <button type="button" className="seg-icon" aria-label="Vorheriger Tag" onClick={() => setFilterDate(d => shiftDate(d, -1))}><Icon name="chevron-left" size={16} /></button>
+            <input type="date" aria-label="Datum" className="num" value={filterDate} onChange={e => { if (e.target.value) setFilterDate(e.target.value); }} />
+            <button type="button" className="seg-icon" aria-label="Nächster Tag" onClick={() => setFilterDate(d => shiftDate(d, 1))}><Icon name="chevron-right" size={16} /></button>
+          </div>
+          {!isToday && <Btn variant="ghost" onClick={() => setFilterDate(today)}>Heute</Btn>}
+          <Btn variant="secondary" onClick={() => router.push("/dashboard/new")}>Reservierung</Btn>
+          <Btn variant="primary" onClick={openWalkin}><Icon name="plus" /> Walk-in</Btn>
+        </>
+      }
+    >
+      <Toast toast={toast} onClose={closeToast} />
 
-        .nav-btn{transition:background .15s ease, color .15s ease, transform .15s cubic-bezier(.16,1,.3,1);}
-        .nav-btn:hover{background:rgba(255,255,255,.08)!important;}
-        .nav-btn:active{transform:scale(.985);}
-
-        .res-row{transition:background .15s ease;}
-        .res-row:hover{background:#F7F8FA!important;}
-
-        /* §1 Response: Rueckmeldung auf den Druck, nicht erst auf das Loslassen. */
-        .tap{transition:transform .18s cubic-bezier(.16,1,.3,1), background .15s ease, border-color .15s ease;}
-        .tap:active{transform:scale(.97);}
-
-        /* Sichtbarer Fokus fuer Tastaturbedienung — vorher gab es keinen. */
-        button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible,
-        [role="button"]:focus-visible{
-          outline:2px solid #FF5C35; outline-offset:2px; border-radius:8px;
-        }
-
-        select{appearance:none;-webkit-appearance:none;}
-        ::-webkit-scrollbar{width:6px;height:6px;}
-        ::-webkit-scrollbar-track{background:transparent;}
-        ::-webkit-scrollbar-thumb{background:rgba(26,26,46,.14);border-radius:3px;}
-
-        /* §14 — Bewegung reduzieren: keine Skalierungen, kein Pulsieren. */
-        @media(prefers-reduced-motion:reduce){
-          .tap:active,.nav-btn:active{transform:none!important;}
-          *{animation-duration:.01ms!important;animation-iteration-count:1!important;}
-        }
-
-        @media(max-width:1100px){
-          .dash-split{grid-template-columns:1fr!important;}
-          .dash-rail{position:static!important;width:auto!important;}
-        }
-        @media(max-width:720px){
-          .dash-stats{grid-template-columns:repeat(2,1fr)!important;}
-          .res-grid{grid-template-columns:64px 1fr!important;}
-          .res-grid > .res-hide{display:none!important;}
-        }
-      `}</style>
-
-      {/* SIDEBAR */}
-      <aside style={{width:"220px",background:sidebarBg,display:"flex",flexDirection:"column",padding:"20px 12px",position:"fixed",top:0,bottom:0,left:0,zIndex:50}}>
-        {/* Helle Wortmarke: die dunkle stand hier auf dunklem Grund und war
-            faktisch unsichtbar. */}
-        <a href="/dashboard" aria-label="Butlery — Dashboard" style={{display:"block",marginBottom:"30px",padding:"2px 8px",lineHeight:0}}>
-          <img src="/butlery-logo-hell.png" alt="Butlery" style={{height:"26px",width:"auto",display:"block"}}/>
-        </a>
-
-        {[
-          {label:"Dashboard",path:"/dashboard",active:true,icon:<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="1" y="1" width="6" height="6" rx="1.2" stroke="currentColor" strokeWidth="1.3"/><rect x="9" y="1" width="6" height="6" rx="1.2" stroke="currentColor" strokeWidth="1.3"/><rect x="1" y="9" width="6" height="6" rx="1.2" stroke="currentColor" strokeWidth="1.3"/><rect x="9" y="9" width="6" height="6" rx="1.2" stroke="currentColor" strokeWidth="1.3"/></svg>},
-          {label:"Neue Reservierung",path:"/dashboard/new",active:false,icon:<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>},
-          {label:"Einstellungen",path:"/dashboard/settings",active:false,icon:<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.2" stroke="currentColor" strokeWidth="1.3"/><path d="M8 1.5V4M8 12v2.5M1.5 8H4M12 8h2.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/></svg>},
-        ].map((item,i) => (
-          <button key={i} className="nav-btn" onClick={() => router.push(item.path)} style={{
-            display:"flex",alignItems:"center",gap:"10px",padding:"9px 10px",borderRadius:"8px",
-            background: item.active ? "rgba(255,92,53,.15)" : "transparent",
-            border: item.active ? "1px solid rgba(255,92,53,.2)" : "1px solid transparent",
-            color: item.active ? "#FF5C35" : "rgba(255,255,255,.45)",
-            fontSize:"13px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",
-            marginBottom:"2px",textAlign:"left",transition:"all .15s",width:"100%",
-          }}>
-            {item.icon}{item.label}
-          </button>
-        ))}
-
-        <div style={{marginTop:"auto",display:"flex",flexDirection:"column",gap:"8px"}}>
-          {restaurant && (
-            <div style={{background:"rgba(255,255,255,.05)",borderRadius:"8px",padding:"10px 12px"}}>
-              <div style={{fontSize:"10px",color:"rgba(255,255,255,.3)",textTransform:"uppercase",letterSpacing:".5px",marginBottom:"3px"}}>Restaurant</div>
-              <div style={{fontSize:"13px",color:"#FFFAF5",fontWeight:500}}>{restaurant.name}</div>
-              <a href={`/book/${restaurant.slug}`} target="_blank" style={{fontSize:"10px",color:"#FF5C35",textDecoration:"none",display:"block",marginTop:"3px"}}>Booking Link →</a>
-            </div>
-          )}
-          <button onClick={handleLogout} style={{
-            display:"flex",alignItems:"center",gap:"8px",padding:"9px 10px",borderRadius:"8px",
-            background:"transparent",border:"1px solid rgba(255,255,255,.08)",
-            color:"rgba(255,255,255,.3)",fontSize:"13px",cursor:"pointer",fontFamily:"inherit",
-          }}>
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M6 2H3a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3M11 11l3-3-3-3M14 8H6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg>
-            Abmelden
-          </button>
+      {/* KENNZAHLEN, immer auf heute bezogen */}
+      <div className="stats" aria-label="Kennzahlen heute">
+        <div className="stat">
+          <div className="stat-label">Reservierungen heute</div>
+          <div className="stat-value num">{stats.today}</div>
+          <div className="stat-sub" title={channelLine || undefined}>{channelLine || "Noch keine Buchungen"}</div>
         </div>
-      </aside>
+        <div className="stat">
+          <div className="stat-label">Gäste heute</div>
+          <div className="stat-value num">{guestsToday}<small>{inHouse.length > 0 ? `${inHouse.reduce((s, r) => s + r.party_size, 0)} im Haus` : ""}</small></div>
+          <div className="stat-sub">{stats.pending > 0 ? `${stats.pending} Anfrage${stats.pending > 1 ? "n" : ""} offen` : "Keine offenen Anfragen"}</div>
+        </div>
+        <div className="stat">
+          <div className="stat-label">Tische mit Reservierung</div>
+          <div className="stat-value num">{occupiedTables.size}<small>von {tables.length}</small></div>
+          <div className="stat-sub">{tables.length > 0 ? `${Math.round((occupiedTables.size / tables.length) * 100)} % heute belegt` : "Noch keine Tische angelegt"}</div>
+        </div>
+        <div className="stat">
+          <div className="stat-label">Nächste Ankunft</div>
+          <div className="stat-value num">{nextArrival ? `${nextArrival.time.slice(0,5)} Uhr` : "Keine mehr"}</div>
+          <div className="stat-sub">{nextArrival ? `${nextArrival.guest_name} · ${persons(nextArrival.party_size)}` : "Für heute ist nichts mehr offen"}</div>
+        </div>
+      </div>
 
-      <main style={{marginLeft:"220px",flex:1,display:"flex",flexDirection:"column",minHeight:"100vh"}}>
-        <header style={{height:"56px",borderBottom:`1px solid ${border}`,display:"flex",alignItems:"center",justifyContent:"space-between",padding:"0 24px",background:"rgba(245,240,235,.95)",backdropFilter:"blur(12px)",position:"sticky",top:0,zIndex:40}}>
-          <div style={{display:"flex",alignItems:"center",gap:"8px"}}>
-            <span style={{fontSize:"13px",color:muted}}>Butlery</span>
-            <span style={{color:muted,fontSize:"12px"}}>›</span>
-            <span style={{fontSize:"13px",color:text,fontWeight:500}}>Dashboard</span>
-            {restaurant && <><span style={{color:muted,fontSize:"12px"}}>›</span><span style={{fontSize:"13px",color:muted}}>{restaurant.name}</span></>}
-          </div>
-          <div style={{display:"flex",alignItems:"center",gap:"8px"}}>
-            {/* Ausgeblendetes Wetter muss zurueckholbar sein — sonst ist das
-                Ausblenden eine Sackgasse (§16.2 Agency). */}
-            {!showWeather && (
-              <button className="tap" onClick={toggleWeather} style={{
-                display:"flex",alignItems:"center",gap:"6px",padding:"7px 13px",borderRadius:"8px",
-                background:surface,border:`1px solid ${border}`,
-                color:muted,fontSize:"12px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",
-              }}>
-                <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="3" stroke="currentColor" strokeWidth="1.3"/><path d="M7 1v1.6M7 11.4V13M1 7h1.6M11.4 7H13M2.8 2.8l1.1 1.1M10.1 10.1l1.1 1.1M11.2 2.8l-1.1 1.1M3.9 10.1l-1.1 1.1" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/></svg>
-                Wetter einblenden
+      <div className="db-grid">
+        {/* LISTE / TISCHKARTE */}
+        <section className="area-list" aria-label="Reservierungen">
+          <div className="toolbar">
+            <div className="tabs" role="tablist" aria-label="Ansicht">
+              <button type="button" role="tab" aria-selected={view === "list"} onClick={() => setView("list")}>
+                Liste<span className="count num">{filteredRes.length}</span>
               </button>
-            )}
-            <button className="tap" onClick={() => setShowWalkin(true)} style={{
-              display:"flex",alignItems:"center",gap:"6px",padding:"7px 14px",borderRadius:"8px",
-              background:"rgba(251,191,36,.14)",border:"1px solid rgba(251,191,36,.3)",
-              color:"#9A6B00",fontSize:"12px",fontWeight:600,cursor:"pointer",fontFamily:"inherit",
-            }}>
-              <svg width="13" height="13" viewBox="0 0 13 13" fill="none"><path d="M6.5 1v11M1 6.5h11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
-              Walk-in
-            </button>
-          </div>
-        </header>
-
-        <div style={{padding:"24px",flex:1}}>
-          <div style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",marginBottom:"24px",flexWrap:"wrap",gap:"12px"}}>
-            <div>
-              <h1 style={{fontFamily:"var(--font-playfair),serif",fontSize:"26px",fontWeight:700,color:text,letterSpacing:"-.5px",marginBottom:"4px"}}>
-                {new Date().getHours() < 12 ? "Guten Morgen" : new Date().getHours() < 18 ? "Guten Tag" : "Guten Abend"}{restaurant ? `, ${restaurant.name}` : ""}
-              </h1>
-              <p style={{fontSize:"13px",color:muted,fontWeight:300}}>
-                {new Date().toLocaleDateString("de-AT",{weekday:"long",day:"numeric",month:"long",year:"numeric"})}
-              </p>
+              <button type="button" role="tab" aria-selected={view === "tables"} onClick={() => setView("tables")}>Tischkarte</button>
             </div>
-            <div style={{display:"flex",gap:"8px",alignItems:"center"}}>
-              <input type="date" value={filterDate} onChange={e => setFilterDate(e.target.value)}
-                style={{padding:"7px 12px",borderRadius:"8px",border:`1px solid ${border}`,background:surface,color:text,fontSize:"13px",fontFamily:"inherit",outline:"none",cursor:"pointer"}}
-              />
-            </div>
-          </div>
-
-          {/* Pending Alert */}
-          {stats.pending > 0 && (
-            <div onClick={() => setFilterChannel("pending")}
-              style={{display:"flex",alignItems:"center",gap:"10px",padding:"10px 16px",
-                background:"rgba(251,191,36,.1)",border:"1px solid rgba(251,191,36,.25)",
-                borderRadius:"10px",marginBottom:"16px",cursor:"pointer"}}>
-              <div style={{width:"8px",height:"8px",borderRadius:"50%",background:"#FCD34D",flexShrink:0,animation:"pulseGlow 2s infinite"}}/>
-              <span style={{fontSize:"13px",color:"#D97706",fontWeight:500}}>
-                {stats.pending} ausstehende Reservierung{stats.pending>1?"en":""} — Klicken zum Anzeigen
-              </span>
-            </div>
-          )}
-
-          {/* Zweispaltig: links die Arbeit, rechts das Wetter als Beiwerk.
-              Ohne Wetter faellt die rechte Spalte weg statt leer zu stehen. */}
-          <div className="dash-split" style={{
-            display:"grid",
-            gridTemplateColumns: showWeather ? "minmax(0,1fr) 320px" : "minmax(0,1fr)",
-            gap:"20px",alignItems:"start",
-          }}>
-          <div style={{minWidth:0}}>
-
-          {/* KENNZAHLEN — eine Zahl fuehrt, die Kanaele ordnen sich unter.
-              Vorher standen sechs gleich grosse Karten nebeneinander, in denen
-              die wichtigste Zahl nicht mehr zu erkennen war (§16.6). */}
-          <div style={{background:surface,border:`1px solid ${border}`,borderRadius:"14px",padding:"18px 20px",marginBottom:"16px"}}>
-            <div style={{display:"flex",alignItems:"baseline",gap:"12px",marginBottom:"16px",flexWrap:"wrap"}}>
-              <span style={{fontFamily:"var(--font-playfair),serif",fontSize:"38px",fontWeight:700,color:text,letterSpacing:"-0.035em",lineHeight:1}}>
-                {stats.today}
-              </span>
-              <span style={{fontSize:"14px",color:muted}}>
-                {stats.today === 1 ? "Reservierung heute" : "Reservierungen heute"}
-              </span>
-              {stats.pending > 0 && (
-                <span style={{marginLeft:"auto",fontSize:"12px",fontWeight:600,color:"#9A6B00",background:"rgba(251,191,36,.16)",border:"1px solid rgba(251,191,36,.3)",padding:"4px 11px",borderRadius:"100px"}}>
-                  {stats.pending} ausstehend
-                </span>
-              )}
-            </div>
-            <div className="dash-stats" style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:"1px",background:border,border:`1px solid ${border}`,borderRadius:"10px",overflow:"hidden"}}>
-              {[
-                {label:"Online",val:stats.online,color:"#6366F1"},
-                {label:"WhatsApp",val:stats.whatsapp,color:"#1A9D52"},
-                {label:"Telefon",val:stats.phone,color:"#FF5C35"},
-                {label:"Walk-in",val:stats.walkin,color:"#9A6B00"},
-              ].map((s,i) => (
-                <div key={i} style={{background:surface,padding:"11px 12px"}}>
-                  <div style={{display:"flex",alignItems:"center",gap:"7px",marginBottom:"3px"}}>
-                    <span style={{width:"6px",height:"6px",borderRadius:"50%",background:s.color,flexShrink:0}}/>
-                    <span style={{fontSize:"12px",color:muted}}>{s.label}</span>
-                  </div>
-                  <div style={{fontSize:"19px",fontWeight:600,color:text,letterSpacing:"-0.02em"}}>{s.val}</div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {bufferRes.length > 0 && (
-            <div style={{
-              display:"flex",alignItems:"center",gap:"10px",flexWrap:"wrap",
-              padding:"10px 16px",background:surface,border:`1px solid ${border}`,
-              borderRadius:"10px",marginBottom:"16px",
-            }}>
-              <span style={{fontSize:"13px",color:text,fontWeight:500}}>
-                Schlechtwetter-Puffer aktiv: {bufferTableNames.join(", ") || "—"}
-              </span>
-              <span style={{fontSize:"12px",color:muted}}>
-                — bleibt an diesem Tag in allen Kanälen gesperrt
-              </span>
-              <button onClick={() => removeBuffer(filterDate)} disabled={removingBuffer} style={{
-                marginLeft:"auto",padding:"6px 14px",borderRadius:"7px",background:"transparent",
-                border:`1px solid ${border}`,color:muted,fontSize:"12px",cursor:"pointer",
-                fontFamily:"inherit",opacity:removingBuffer?0.6:1,
-              }}>
-                {removingBuffer ? "Wird aufgehoben..." : "Aufheben"}
-              </button>
-            </div>
-          )}
-
-          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"14px",flexWrap:"wrap",gap:"10px"}}>
-            <div style={{display:"flex",gap:"3px",background:surface,border:`1px solid ${border}`,borderRadius:"10px",padding:"3px"}}>
-              {[{k:"list",l:"Liste"},{k:"tables",l:"Tischkarte"}].map(v => (
-                <button key={v.k} className="tap" aria-pressed={view===v.k} onClick={() => setView(v.k as "list"|"tables")} style={{
-                  padding:"7px 18px",borderRadius:"8px",fontSize:"13px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",border:"none",
-                  background: view===v.k ? text : "transparent",
-                  color: view===v.k ? "#fff" : muted,
-                }}>{v.l}</button>
-              ))}
-            </div>
-            <div style={{display:"flex",gap:"5px",flexWrap:"wrap",alignItems:"center"}}>
-              {stats.pending > 0 && (
-                <button className="tap" onClick={() => setFilterChannel("pending")} aria-pressed={filterChannel==="pending"} style={{
-                  padding:"6px 13px",borderRadius:"100px",fontSize:"12px",fontWeight:600,cursor:"pointer",fontFamily:"inherit",
-                  border:"1px solid rgba(251,191,36,.35)",
-                  background: filterChannel==="pending" ? "rgba(251,191,36,.28)" : "rgba(251,191,36,.1)",
-                  color:"#9A6B00",
-                }}>Ausstehend ({stats.pending})</button>
-              )}
-              {CHANNELS.map(c => (
-                <button key={c.key} className="tap" onClick={() => setFilterChannel(c.key)} aria-pressed={filterChannel===c.key} style={{
-                  padding:"6px 13px",borderRadius:"100px",fontSize:"12px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",
-                  border:`1px solid ${filterChannel===c.key ? "#FF5C35" : border}`,
-                  background: filterChannel===c.key ? "#FF5C35" : surface,
-                  color: filterChannel===c.key ? "#fff" : muted,
-                }}>{c.label}</button>
-              ))}
-              {cancelledCount > 0 && (
-                <button className="tap" onClick={deleteAllCancelled} style={{
-                  padding:"6px 13px",borderRadius:"100px",fontSize:"12px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",
-                  border:`1px solid ${border}`,background:surface,color:muted,
-                  display:"flex",alignItems:"center",gap:"6px",
-                }}>
-                  <svg width="11" height="11" viewBox="0 0 11 11" fill="none"><path d="M2 3h7M4.2 3V2h2.6v1M3 3l.4 6h4.2L8 3" stroke="currentColor" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                  Stornierte löschen ({cancelledCount})
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* LISTE — die Uhrzeit fuehrt die Zeile an, nicht der Name.
-              Im Service liest man nach Zeit, nicht alphabetisch (§16.6:
-              das Wichtigste soll das Auffaelligste sein). */}
-          {view === "list" && (
-            <div style={{background:surface,border:`1px solid ${border}`,borderRadius:"14px",overflow:"hidden"}}>
-              <div className="res-grid" style={{
-                display:"grid",gridTemplateColumns:"64px minmax(0,1fr) 84px 120px 104px 136px",gap:"12px",
-                padding:"11px 18px",borderBottom:`1px solid ${border}`,background:"#FAFBFC",
-              }}>
-                {["Zeit","Gast","Personen","Tisch","Kanal","Status"].map((h,i)=>(
-                  <div key={i} className={i>1?"res-hide":undefined} style={{fontSize:"11px",fontWeight:600,color:muted,letterSpacing:"0.02em"}}>{h}</div>
-                ))}
+            <div className="toolbar-right">
+              <div className="search">
+                <Icon name="search" />
+                <input className="inp" type="search" placeholder="Name oder Telefon" aria-label="Suchen" value={search} onChange={e => setSearch(e.target.value)} />
               </div>
+              <select className="inp" aria-label="Kanal" value={filterChannel} onChange={e => setFilterChannel(e.target.value)}>
+                {CHANNELS.map(c => <option key={c.key} value={c.key}>{c.label}{c.key === "pending" && stats.pending ? ` (${stats.pending})` : ""}</option>)}
+              </select>
+              {cancelledCount > 0 && (
+                <Btn variant="ghost" onClick={askDeleteAllCancelled} title="Alle stornierten Einträge entfernen">
+                  <Icon name="trash" /> Stornierte ({cancelledCount})
+                </Btn>
+              )}
+            </div>
+          </div>
+
+          {!isToday && !pendingView && (
+            <p className="sec-text" style={{ marginBottom: 10 }}>Reservierungen am {fmtDateLong(filterDate)}</p>
+          )}
+          {pendingView && (
+            <p className="sec-text" style={{ marginBottom: 10 }}>Alle ausstehenden Anfragen, unabhängig vom Tag.</p>
+          )}
+
+          {view === "list" && (
+            <div className="list">
+              <div className="list-head" aria-hidden="true">
+                <div>Zeit</div><div>Gast</div>
+                <div className="hide-m num">Pers.</div><div className="hide-m">Tisch</div><div className="hide-m">Kanal</div>
+                <div>Status</div><div />
+              </div>
+
               {filteredRes.length === 0 ? (
-                <div style={{padding:"56px 24px",textAlign:"center"}}>
-                  <div style={{fontSize:"14px",color:text,fontWeight:500,marginBottom:"5px"}}>Keine Reservierungen</div>
-                  <div style={{fontSize:"13px",color:muted,lineHeight:1.6}}>
-                    {filterChannel === "all"
-                      ? "Für diesen Tag ist noch nichts eingetragen."
-                      : "Für diesen Filter gibt es nichts — probier es mit „Alle“."}
-                  </div>
-                </div>
-              ) : filteredRes.map((r,i) => {
-                const isCancelled = r.status === "cancelled";
-                const ch = CHANNEL_COLORS[r.channel] || {bg:"rgba(26,26,46,.05)",color:muted};
-                // Beim Ausstehend-Filter stehen fremde Tage in der Liste —
-                // dann muss das Datum sichtbar sein, sonst wirkt es wie heute.
-                const otherDay = r.date !== filterDate;
-                return (
-                <div key={r.id} className="res-row res-grid" role="button" tabIndex={0}
-                  onClick={() => setSelectedRes(r)}
-                  onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelectedRes(r); } }}
-                  style={{
-                    display:"grid",gridTemplateColumns:"64px minmax(0,1fr) 84px 120px 104px 136px",gap:"12px",
-                    padding:"13px 18px",borderBottom:i<filteredRes.length-1?`1px solid ${border}`:"none",
-                    alignItems:"center",cursor:"pointer",
-                    opacity: isCancelled ? 0.5 : 1,
-                  }}>
-                  <div>
-                    <div style={{fontSize:"15px",fontWeight:600,color:text,letterSpacing:"-0.01em",fontVariantNumeric:"tabular-nums",textDecoration:isCancelled?"line-through":"none"}}>
-                      {r.time.slice(0,5)}
-                    </div>
-                    {otherDay && (
-                      <div style={{fontSize:"11px",color:muted,marginTop:"1px"}}>
-                        {new Date(r.date).toLocaleDateString("de-AT",{day:"numeric",month:"short"})}
+                query ? (
+                  <EmptyState title="Nichts gefunden" text={`Kein Eintrag passt zu „${search.trim()}“.`} action={<Btn variant="secondary" onClick={() => setSearch("")}>Suche löschen</Btn>} />
+                ) : filterChannel === "phone" ? (
+                  <EmptyState
+                    title="Keine Telefon-Reservierungen an diesem Tag"
+                    text="Anrufe trägst du derzeit selbst ein. Die automatische Annahme per Telefon-Assistent ist in Entwicklung."
+                    action={<div className="empty-actions"><DevBadge /><Btn variant="secondary" onClick={() => router.push("/dashboard/new")}>Reservierung eintragen</Btn></div>}
+                  />
+                ) : pendingView ? (
+                  <EmptyState title="Keine offenen Anfragen" text="Alle Anfragen sind beantwortet." action={<Btn variant="secondary" onClick={() => setFilterChannel("all")}>Zur Tagesliste</Btn>} />
+                ) : filterChannel !== "all" ? (
+                  <EmptyState title={`Keine ${channelLabel(filterChannel)}-Reservierungen`} text="Für diesen Tag gibt es in diesem Kanal nichts." action={<Btn variant="secondary" onClick={() => setFilterChannel("all")}>Alle Kanäle zeigen</Btn>} />
+                ) : (
+                  <EmptyState
+                    title={isToday ? "Heute noch keine Reservierungen" : "An diesem Tag ist nichts eingetragen"}
+                    text="Gäste, die vor dir stehen, trägst du als Walk-in ein. Alles andere kommt über WhatsApp und die Buchungsseite von selbst herein."
+                    action={<Btn variant="primary" onClick={openWalkin}><Icon name="plus" /> Walk-in eintragen</Btn>}
+                  />
+                )
+              ) : (
+                groups.map(g => (
+                  <div key={g.phase}>
+                    {showGroups && (
+                      <div className={`group ${g.phase}`}>
+                        {g.label} <span className="count num">{g.rows.length}</span>
                       </div>
                     )}
+                    {g.rows.map(r => {
+                      const isCancelled = r.status === "cancelled";
+                      const otherDay = r.date !== filterDate;
+                      const tn = namesFor(r);
+                      const meta = [r.guest_phone, r.has_pet ? "Haustier" : null, r.notes].filter(Boolean).join(" · ");
+                      const compact = `${r.party_size} Pers. · ${tn || "kein Tisch"} · ${channelLabel(r.channel)}`;
+                      return (
+                        <div
+                          key={r.id}
+                          className={`row ${showGroups ? g.phase : ""}${isCancelled ? " cancelled" : ""}`}
+                          role="button" tabIndex={0}
+                          aria-label={`${r.guest_name}, ${r.time.slice(0,5)} Uhr, ${persons(r.party_size)}, Details öffnen`}
+                          onClick={() => openDetails(r)}
+                          onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDetails(r); } }}
+                        >
+                          <div>
+                            <div className="row-time num">{r.time.slice(0,5)}</div>
+                            {otherDay && <div className="row-date">{fmtDateShort(r.date)}</div>}
+                          </div>
+                          <div style={{ minWidth: 0 }}>
+                            <div className="row-name ellipsis">{r.guest_name}</div>
+                            <div className="row-meta ellipsis">
+                              <span className="only-m">{compact}{meta ? " · " : ""}</span>{meta}
+                            </div>
+                          </div>
+                          <div className="row-cell num hide-m">{r.party_size}</div>
+                          <div className={`row-cell ellipsis hide-m${tn ? "" : " muted"}`}>{tn || "kein Tisch"}</div>
+                          <div className="row-cell hide-m"><Channel channel={r.channel} /></div>
+                          <div><StatusText status={r.status} /></div>
+                          <div className="row-actions">
+                            {r.status === "pending" ? (
+                              <>
+                                <IconBtn name="x" label="Ablehnen" onClick={e => { e.stopPropagation(); askCancel(r); }} />
+                                <Btn variant="primary" onClick={e => { e.stopPropagation(); confirmReservation(r); }} disabled={confirmingRes}>Bestätigen</Btn>
+                              </>
+                            ) : (
+                              <IconBtn name="chevron-right" label="Details" tabIndex={-1} onClick={e => { e.stopPropagation(); openDetails(r); }} />
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                  <div style={{minWidth:0}}>
-                    <div style={{fontSize:"14px",fontWeight:500,color:text,textDecoration:isCancelled?"line-through":"none",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
-                      {r.guest_name}
-                    </div>
-                    <div style={{fontSize:"12px",color:muted,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
-                      {[r.guest_phone, r.has_pet ? "Haustier dabei" : null, r.notes].filter(Boolean).join(" · ")}
-                    </div>
-                  </div>
-                  <div className="res-hide" style={{fontSize:"13px",color:muted,fontVariantNumeric:"tabular-nums"}}>{r.party_size}</div>
-                  <div className="res-hide" style={{fontSize:"13px",color:getTableNamesForRes(r)?text:muted,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
-                    {getTableNamesForRes(r) || "kein Tisch"}
-                  </div>
-                  <div className="res-hide">
-                    <span style={{background:ch.bg,color:ch.color,fontSize:"11px",fontWeight:600,padding:"4px 9px",borderRadius:"100px",whiteSpace:"nowrap"}}>
-                      {r.channel==="online"?"Online":r.channel==="whatsapp"?"WhatsApp":r.channel==="phone"?"Telefon":"Walk-in"}
-                    </span>
-                  </div>
-                  <div className="res-hide">
-                    {isCancelled ? (
-                      <button className="tap" onClick={e=>{e.stopPropagation();deleteReservation(r.id);}} style={{
-                        fontSize:"12px",fontWeight:500,padding:"6px 11px",borderRadius:"8px",cursor:"pointer",fontFamily:"inherit",
-                        background:surface,color:muted,border:`1px solid ${border}`,
-                        display:"flex",alignItems:"center",gap:"6px",
-                      }}>
-                        <svg width="11" height="11" viewBox="0 0 11 11" fill="none"><path d="M2 3h7M4.2 3V2h2.6v1M3 3l.4 6h4.2L8 3" stroke="currentColor" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                        Löschen
-                      </button>
-                    ) : (
-                      <select value={r.status} onClick={e => e.stopPropagation()} onChange={(e: React.ChangeEvent<HTMLSelectElement>)=>updateStatus(r.id,e.target.value)} style={{
-                        fontSize:"12px",fontWeight:600,padding:"6px 10px",borderRadius:"8px",cursor:"pointer",fontFamily:"inherit",
-                        outline:"none",width:"100%",...STATUS_COLORS[r.status],border:`1px solid ${STATUS_COLORS[r.status]?.border||border}`,
-                      }}>
-                        <option value="confirmed">Bestätigt</option>
-                        <option value="pending">Ausstehend</option>
-                        <option value="cancelled">Storniert</option>
-                        <option value="completed">Abgeschlossen</option>
-                      </select>
-                    )}
-                  </div>
-                </div>
-              );})}
+                ))
+              )}
             </div>
           )}
 
-          {/* TISCHKARTE — EINE Zeitachse oben, darunter je Tisch eine Spur.
-              Vorher trug jede Tischzeile ihre eigene Skala, die Stunden-
-              beschriftung lag in den Balken und die Achse endete fix um 22:00. */}
+          {/* TISCHKARTE */}
           {view === "tables" && (
-            <div style={{background:surface,border:`1px solid ${border}`,borderRadius:"14px",overflow:"hidden"}}>
+            <div className="tk">
               {tables.length === 0 ? (
-                <div style={{padding:"56px 24px",textAlign:"center"}}>
-                  <div style={{fontSize:"14px",color:text,fontWeight:500,marginBottom:"5px"}}>Noch keine Tische</div>
-                  <div style={{fontSize:"13px",color:muted}}>Lege sie in den Einstellungen an, dann erscheint hier die Tischkarte.</div>
-                </div>
+                <EmptyState title="Noch keine Tische" text="Lege sie in den Einstellungen an, dann erscheint hier die Tischkarte." action={<Btn variant="secondary" onClick={() => router.push("/dashboard/settings")}>Zu den Einstellungen</Btn>} />
               ) : axisClosed ? (
-                <div style={{padding:"56px 24px",textAlign:"center"}}>
-                  <div style={{fontSize:"14px",color:text,fontWeight:500,marginBottom:"5px"}}>An diesem Tag geschlossen</div>
-                  <div style={{fontSize:"13px",color:muted}}>Für den gewählten Tag sind keine Öffnungszeiten hinterlegt.</div>
-                </div>
+                <EmptyState title="An diesem Tag geschlossen" text="Für den gewählten Tag sind keine Öffnungszeiten hinterlegt." />
               ) : (
                 <>
-                  {/* Zeitachse */}
-                  <div style={{display:"grid",gridTemplateColumns:"156px minmax(0,1fr)",borderBottom:`1px solid ${border}`,background:"#FAFBFC"}}>
-                    <div style={{padding:"9px 16px",fontSize:"11px",fontWeight:600,color:muted}}>Tisch</div>
-                    <div style={{position:"relative",height:"32px"}}>
+                  <div className="tk-axis">
+                    <div className="tk-axis-label">Tisch</div>
+                    <div className="tk-axis-ticks" aria-hidden="true">
                       {axisTicks.map(m => {
                         const pct = ((m - axisStart) / axisSpan) * 100;
                         if (pct < 0 || pct > 100) return null;
-                        return (
-                          <div key={m} style={{position:"absolute",left:`${pct}%`,top:0,bottom:0,display:"flex",alignItems:"center"}}>
-                            <span style={{fontSize:"11px",color:muted,transform:"translateX(-50%)",fontVariantNumeric:"tabular-nums",whiteSpace:"nowrap"}}>
-                              {minutesToTime(m % (24*60))}
-                            </span>
-                          </div>
-                        );
+                        return <div key={m} className="tk-tick" style={{ left: `${pct}%` }}><span className="num">{minutesToTime(m)}</span></div>;
                       })}
                     </div>
                   </div>
 
-                  {tables.map((table,ti) => {
+                  {tables.map(table => {
                     const tableRes = getTableReservations(table.id);
                     const hasBuffer = bufferRes.some(r => tableIdsOf(r).includes(table.id));
                     const free = tableRes.length === 0 && !hasBuffer;
                     return (
-                      <div key={table.id} style={{
-                        display:"grid",gridTemplateColumns:"156px minmax(0,1fr)",
-                        borderBottom: ti < tables.length-1 ? `1px solid ${border}` : "none",
-                      }}>
-                        <div style={{padding:"12px 16px",borderRight:`1px solid ${border}`,minWidth:0}}>
-                          <div style={{fontSize:"13px",fontWeight:600,color:text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{table.name}</div>
-                          <div style={{fontSize:"11px",color:muted,marginTop:"2px"}}>
-                            {table.capacity} Pers.{table.is_outdoor ? " · Außen" : ""}
-                          </div>
+                      <div key={table.id} className="tk-row">
+                        <div className="tk-table">
+                          <div className="tk-table-name ellipsis">{table.name}</div>
+                          <div className="tk-table-meta">{table.capacity} Plätze{table.is_outdoor ? " · Außen" : ""}</div>
                         </div>
-                        <div style={{position:"relative",height:"52px",background: free ? "transparent" : "rgba(26,26,46,.02)"}}>
-                          {/* Stundenraster */}
+                        <div className="tk-lane">
                           {axisTicks.map(m => {
                             const pct = ((m - axisStart) / axisSpan) * 100;
-                            if (pct < 0 || pct > 100) return null;
-                            return <div key={m} style={{position:"absolute",left:`${pct}%`,top:0,bottom:0,width:"1px",background:"rgba(26,26,46,.06)"}}/>;
+                            if (pct <= 0 || pct > 100) return null;
+                            return <div key={m} className="tk-grid" style={{ left: `${pct}%` }} aria-hidden="true" />;
                           })}
-
-                          {/* Jetzt-Linie, nur am heutigen Tag */}
                           {showNowLine && (
-                            <div aria-hidden="true" style={{
-                              position:"absolute",left:`${((nowMinutes-axisStart)/axisSpan)*100}%`,top:0,bottom:0,
-                              width:"2px",background:"#FF5C35",opacity:.65,
-                            }}/>
+                            <div className="tk-now" aria-hidden="true" style={{ left: `${((nowMinutes - axisStart) / axisSpan) * 100}%` }} />
                           )}
-
-                          {hasBuffer && (
-                            <div title="Schlechtwetter-Puffer — an diesem Tag gesperrt" style={{
-                              position:"absolute",inset:"6px 0",
-                              background:"repeating-linear-gradient(45deg,rgba(26,26,46,.07) 0 6px,transparent 6px 12px)",
-                              display:"flex",alignItems:"center",justifyContent:"center",
-                            }}>
-                              <span style={{fontSize:"11px",color:muted,fontWeight:500}}>Schlechtwetter-Puffer</span>
-                            </div>
-                          )}
-
+                          {hasBuffer && <div className="tk-buffer" title="Schlechtwetter-Puffer, an diesem Tag gesperrt">Schlechtwetter-Puffer</div>}
                           {tableRes.map(r => {
                             const startM = timeToMinutes(r.time);
                             const left = Math.max(0, ((startM - axisStart) / axisSpan) * 100);
                             const width = Math.min((stayDuration / axisSpan) * 100, 100 - left);
-                            const colors = STATUS_COLORS[r.status] || STATUS_COLORS.confirmed;
                             if (width <= 0) return null;
                             return (
-                              <button key={r.id} className="tap"
-                                onClick={() => setSelectedRes(r)}
-                                title={`${r.guest_name} · ${r.party_size} Pers. · ${r.time.slice(0,5)}`}
-                                style={{
-                                  position:"absolute",left:`${left}%`,width:`${width}%`,top:"7px",bottom:"7px",
-                                  background:colors.bg,border:`1px solid ${colors.border}`,borderLeft:`3px solid ${colors.color}`,
-                                  borderRadius:"7px",cursor:"pointer",fontFamily:"inherit",
-                                  display:"flex",alignItems:"center",gap:"6px",padding:"0 8px",overflow:"hidden",textAlign:"left",
-                                }}>
-                                <span style={{fontSize:"12px",fontWeight:600,color:text,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>
-                                  {r.guest_name}
-                                </span>
-                                <span style={{fontSize:"11px",color:muted,whiteSpace:"nowrap"}}>{r.party_size}P</span>
+                              <button
+                                key={r.id}
+                                type="button"
+                                className={`tk-block ${r.status}`}
+                                onClick={() => openDetails(r)}
+                                title={`${r.guest_name} · ${persons(r.party_size)} · ${r.time.slice(0,5)} Uhr`}
+                                style={{ left: `${left}%`, width: `${width}%` }}
+                              >
+                                <span className="tk-block-name ellipsis">{r.guest_name}</span>
+                                <span className="tk-block-meta num">{r.party_size} P.</span>
                               </button>
                             );
                           })}
-
-                          {free && (
-                            <span style={{position:"absolute",left:"10px",top:"50%",transform:"translateY(-50%)",fontSize:"12px",color:"#9AA0AC"}}>
-                              frei
-                            </span>
-                          )}
+                          {free && <span className="tk-free">frei</span>}
                         </div>
                       </div>
                     );
                   })}
 
-                  {/* Legende — ohne sie sind die Farben Ratespiel (§16.7) */}
-                  <div style={{display:"flex",alignItems:"center",gap:"16px",flexWrap:"wrap",padding:"11px 16px",borderTop:`1px solid ${border}`,background:"#FAFBFC"}}>
-                    {[
-                      {l:"Bestätigt",c:STATUS_COLORS.confirmed.color},
-                      {l:"Ausstehend",c:STATUS_COLORS.pending.color},
-                      {l:"Abgeschlossen",c:STATUS_COLORS.completed.color},
-                    ].map(x => (
-                      <span key={x.l} style={{display:"inline-flex",alignItems:"center",gap:"6px",fontSize:"11px",color:muted}}>
-                        <span style={{width:"10px",height:"10px",borderRadius:"3px",background:x.c,flexShrink:0}}/>{x.l}
-                      </span>
-                    ))}
-                    {showNowLine && (
-                      <span style={{display:"inline-flex",alignItems:"center",gap:"6px",fontSize:"11px",color:muted}}>
-                        <span style={{width:"2px",height:"11px",background:"#FF5C35",flexShrink:0}}/>jetzt
-                      </span>
-                    )}
+                  <div className="tk-legend" aria-label="Legende">
+                    <span><i style={{ borderLeftColor: "var(--success)", background: "var(--success-pale)" }} />Bestätigt</span>
+                    <span><i style={{ borderLeftColor: "var(--orange)", background: "var(--orange-pale)" }} />Ausstehend</span>
+                    <span><i />Abgeschlossen</span>
+                    {showNowLine && <span><i style={{ width: 2, borderLeftWidth: 2, borderLeftColor: "var(--orange)", background: "transparent" }} />jetzt</span>}
                   </div>
                 </>
               )}
             </div>
           )}
+        </section>
 
-          </div>{/* Ende linke Spalte */}
-
-          {/* WETTER-SPALTE */}
-          {showWeather && restaurant && (
-            <aside className="dash-rail" style={{position:"sticky",top:"76px"}}>
-              <WeatherPanel
-                compact
-                restaurantId={restaurant.id}
-                tables={tables}
-                reservations={reservations}
-                openingHours={openingHours}
-                stayDuration={stayDuration}
-                onBufferChange={loadData}
-                onRemoveBuffer={removeBuffer}
-                removingBuffer={removingBuffer}
-                showError={showError}
-                showSuccess={showSuccess}
-                onHide={toggleWeather}
-              />
-            </aside>
+        {/* EINGREIFEN */}
+        <aside className="area-side" aria-label="Eingreifen">
+          <div className="side-head">
+            <span className="side-title">Eingreifen {pendingTasks.length > 0 && <span className="count-pill num">{pendingTasks.length}</span>}</span>
+            {pendingTasks.length > 3 && <Btn variant="ghost" onClick={() => setFilterChannel("pending")}>Alle zeigen</Btn>}
+          </div>
+          {pendingTasks.length === 0 && bufferRes.length === 0 ? (
+            <div className="side-empty">Nichts offen. Neue Anfragen und Großgruppen erscheinen hier, sobald sie hereinkommen.</div>
+          ) : (
+            <>
+              {pendingTasks.slice(0, 3).map(r => (
+                <div key={r.id} className="task">
+                  <div className="task-top">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="task-title">{r.guest_name} · {persons(r.party_size)}</div>
+                      <div className="task-text">
+                        {r.date === today ? "Heute" : fmtDateShort(r.date)}, {r.time.slice(0,5)} Uhr · {channelLabel(r.channel)}
+                        {r.party_size >= largeThreshold ? " · Großgruppe" : ""}
+                        {r.has_pet ? " · Haustier" : ""}
+                      </div>
+                    </div>
+                    <IconBtn name="chevron-right" label="Details" onClick={() => openDetails(r)} />
+                  </div>
+                  <div className="task-actions">
+                    <Btn variant="secondary" onClick={() => askCancel(r)} disabled={confirmingRes}>Ablehnen</Btn>
+                    <Btn variant="primary" onClick={() => confirmReservation(r)} disabled={confirmingRes}>Bestätigen</Btn>
+                  </div>
+                </div>
+              ))}
+              {bufferRes.length > 0 && (
+                <div className="task">
+                  <div className="task-title">Schlechtwetter-Puffer aktiv</div>
+                  <div className="task-text">
+                    {bufferTableNames.join(", ") || "Tische"} {isToday ? "heute" : `am ${fmtDateShort(filterDate)}`} in allen Kanälen gesperrt.
+                  </div>
+                  <div className="task-actions">
+                    <Btn variant="secondary" onClick={() => removeBuffer(filterDate)} busy={removingBuffer} busyLabel="Wird aufgehoben">Puffer aufheben</Btn>
+                  </div>
+                </div>
+              )}
+            </>
           )}
-          </div>{/* Ende Split */}
-        </div>
-      </main>
+        </aside>
 
-      {/* GROSSGRUPPEN POPUP */}
+        {/* WETTER */}
+        <aside className="area-side2" aria-label="Wetter">
+          {showWeather && restaurant ? (
+            <WeatherPanel
+              compact
+              restaurantId={restaurant.id}
+              tables={tables}
+              reservations={reservations}
+              openingHours={openingHours}
+              stayDuration={stayDuration}
+              onBufferChange={loadData}
+              onRemoveBuffer={removeBuffer}
+              removingBuffer={removingBuffer}
+              showError={showError}
+              showSuccess={showSuccess}
+              onHide={toggleWeather}
+            />
+          ) : (
+            <div className="side-head">
+              <span className="side-title">Wetter</span>
+              <Btn variant="ghost" onClick={toggleWeather}>Einblenden</Btn>
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {/* GROSSGRUPPE (Echtzeit) */}
       {newPendingRes && (
-        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.6)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:300,padding:"24px"}}>
-          <div style={{background:"#fff",borderRadius:"20px",padding:"32px",width:"100%",maxWidth:"460px",boxShadow:"0 40px 80px rgba(0,0,0,.3)",animation:"slideIn .3s ease"}}>
-            <div style={{textAlign:"center",marginBottom:"24px"}}>
-              <div style={{width:"56px",height:"56px",borderRadius:"50%",background:"rgba(251,191,36,.15)",border:"2px solid rgba(251,191,36,.3)",display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 16px"}}>
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 11c-.55 0-1-.45-1-1V8c0-.55.45-1 1-1s1 .45 1 1v4c0 .55-.45 1-1 1zm1 4h-2v-2h2v2z" fill="#FCD34D"/></svg>
-              </div>
-              <h3 style={{fontFamily:"var(--font-playfair),serif",fontSize:"22px",fontWeight:700,color:"#1A1A2E",marginBottom:"6px"}}>
-                Großgruppen-Anfrage
-              </h3>
-              <p style={{fontSize:"13px",color:"#6B6B80",fontWeight:300}}>
-                {newPendingRes.party_size} Personen — manuelle Bestätigung erforderlich
-              </p>
-            </div>
-            <div style={{background:"#F5F0EB",borderRadius:"12px",padding:"16px 20px",marginBottom:"24px"}}>
-              {[
-                {l:"Name", v:newPendingRes.guest_name},
-                {l:"Datum", v:new Date(newPendingRes.date).toLocaleDateString("de-AT",{weekday:"long",day:"numeric",month:"long"})},
-                {l:"Uhrzeit", v:`${newPendingRes.time.slice(0,5)} Uhr`},
-                {l:"Personen", v:`${newPendingRes.party_size} Personen`},
-                ...(newPendingRes.guest_phone ? [{l:"Telefon", v:newPendingRes.guest_phone}] : []),
-                {l:"Kanal", v:newPendingRes.channel==="whatsapp"?"WhatsApp":newPendingRes.channel==="online"?"Online":newPendingRes.channel==="phone"?"Telefon":"Walk-in"},
-              ].map((r,i,arr)=>(
-                <div key={i} style={{display:"flex",justifyContent:"space-between",padding:"7px 0",borderBottom:i<arr.length-1?"1px solid #EDE8E3":"none",fontSize:"14px"}}>
-                  <span style={{color:"#6B6B80"}}>{r.l}</span>
-                  <span style={{fontWeight:500,color:"#1A1A2E"}}>{r.v}</span>
-                </div>
-              ))}
-            </div>
-            <div style={{display:"flex",gap:"8px",flexWrap:"wrap"}}>
-              <button onClick={()=>cancelReservation(newPendingRes)} disabled={confirmingRes} style={{
-                flex:1,padding:"12px",borderRadius:"10px",background:"rgba(239,68,68,.1)",border:"1px solid rgba(239,68,68,.2)",
-                color:"#F87171",fontSize:"13px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",
-                opacity:confirmingRes?0.6:1,minWidth:"100px",
-              }}>
-                ✕ Stornieren
-              </button>
-              <button onClick={()=>setNewPendingRes(null)} style={{
-                flex:1,padding:"12px",borderRadius:"10px",background:"rgba(251,191,36,.1)",border:"1px solid rgba(251,191,36,.2)",
-                color:"#D97706",fontSize:"13px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",minWidth:"100px",
-              }}>
-                ⏸ Aufschieben
-              </button>
-              <button onClick={()=>confirmReservation(newPendingRes)} disabled={confirmingRes} style={{
-                flex:2,padding:"12px",borderRadius:"10px",background:"#FF5C35",border:"none",
-                color:"#fff",fontSize:"13px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",
-                opacity:confirmingRes?0.6:1,minWidth:"140px",
-              }}>
-                {confirmingRes?"Wird gespeichert...":"✓ Bestätigen"}
-              </button>
-            </div>
+        <Dialog
+          blocking
+          title="Großgruppen-Anfrage"
+          text={`${persons(newPendingRes.party_size)}. Diese Anfrage braucht deine Bestätigung.`}
+          onClose={() => setNewPendingRes(null)}
+          footer={
+            <>
+              <Btn variant="danger" onClick={() => askCancel(newPendingRes)} disabled={confirmingRes}>Ablehnen</Btn>
+              <span className="spacer" />
+              <Btn variant="ghost" onClick={() => setNewPendingRes(null)}>Später</Btn>
+              <Btn variant="primary" busy={confirmingRes} busyLabel="Wird gespeichert" onClick={() => confirmReservation(newPendingRes)}>Bestätigen</Btn>
+            </>
+          }
+        >
+          <div className="kv">
+            <div>Name</div><div>{newPendingRes.guest_name}</div>
+            <div>Datum</div><div>{fmtDateLong(newPendingRes.date)}</div>
+            <div>Uhrzeit</div><div className="num">{newPendingRes.time.slice(0,5)} Uhr</div>
+            <div>Personen</div><div className="num">{persons(newPendingRes.party_size)}</div>
+            {newPendingRes.guest_phone && <><div>Telefon</div><div className="num">{newPendingRes.guest_phone}</div></>}
+            <div>Kanal</div><div>{channelLabel(newPendingRes.channel)}</div>
+            {newPendingRes.notes && <><div>Notizen</div><div>{newPendingRes.notes}</div></>}
           </div>
-        </div>
+        </Dialog>
       )}
 
-      {/* WHATSAPP STORNO POPUP */}
+      {/* STORNO PER WHATSAPP (Echtzeit) */}
       {cancelledNotice && (
-        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.6)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:300,padding:"24px"}}>
-          <div style={{background:"#fff",borderRadius:"20px",padding:"32px",width:"100%",maxWidth:"460px",boxShadow:"0 40px 80px rgba(0,0,0,.3)",animation:"slideIn .3s ease"}}>
-            <div style={{textAlign:"center",marginBottom:"24px"}}>
-              <div style={{width:"56px",height:"56px",borderRadius:"50%",background:"rgba(239,68,68,.12)",border:"2px solid rgba(239,68,68,.25)",display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 16px"}}>
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2z" stroke="#F87171" strokeWidth="1.6"/><path d="M15 9l-6 6M9 9l6 6" stroke="#F87171" strokeWidth="1.6" strokeLinecap="round"/></svg>
-              </div>
-              <h3 style={{fontFamily:"var(--font-playfair),serif",fontSize:"22px",fontWeight:700,color:"#1A1A2E",marginBottom:"6px"}}>
-                Stornierung per WhatsApp
-              </h3>
-              <p style={{fontSize:"13px",color:"#6B6B80",fontWeight:300}}>
-                Ein Gast hat seine Reservierung selbst storniert
-              </p>
-            </div>
-            <div style={{background:"#F5F0EB",borderRadius:"12px",padding:"16px 20px",marginBottom:"24px"}}>
-              {[
-                {l:"Name", v:cancelledNotice.guest_name},
-                {l:"Datum", v:new Date(cancelledNotice.date).toLocaleDateString("de-AT",{weekday:"long",day:"numeric",month:"long"})},
-                {l:"Uhrzeit", v:`${cancelledNotice.time.slice(0,5)} Uhr`},
-                {l:"Personen", v:`${cancelledNotice.party_size} Personen`},
-                ...(cancelledNotice.guest_phone ? [{l:"Telefon", v:cancelledNotice.guest_phone}] : []),
-              ].map((r,i,arr)=>(
-                <div key={i} style={{display:"flex",justifyContent:"space-between",padding:"7px 0",borderBottom:i<arr.length-1?"1px solid #EDE8E3":"none",fontSize:"14px"}}>
-                  <span style={{color:"#6B6B80"}}>{r.l}</span>
-                  <span style={{fontWeight:500,color:"#1A1A2E"}}>{r.v}</span>
-                </div>
-              ))}
-            </div>
-            <div style={{display:"flex",gap:"8px"}}>
-              <button onClick={()=>{ if(cancelledNotice) deleteReservation(cancelledNotice.id); setCancelledRes(null); }} style={{
-                flex:1,padding:"12px",borderRadius:"10px",background:"rgba(239,68,68,.1)",border:"1px solid rgba(239,68,68,.2)",
-                color:"#F87171",fontSize:"13px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",
-              }}>
-                Löschen
-              </button>
-              <button onClick={()=>setCancelledRes(null)} style={{
-                flex:2,padding:"12px",borderRadius:"10px",background:"#1A1A2E",border:"none",
-                color:"#fff",fontSize:"13px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",
-              }}>
-                Verstanden
-              </button>
-            </div>
+        <Dialog
+          title="Stornierung per WhatsApp"
+          text="Der Gast hat seine Reservierung selbst storniert. Der Tisch ist wieder frei."
+          onClose={() => setCancelledRes(null)}
+          footer={
+            <>
+              <Btn variant="danger" onClick={() => askDelete(cancelledNotice)}>Eintrag löschen</Btn>
+              <span className="spacer" />
+              <Btn variant="dark" onClick={() => setCancelledRes(null)}>Verstanden</Btn>
+            </>
+          }
+        >
+          <div className="kv">
+            <div>Name</div><div>{cancelledNotice.guest_name}</div>
+            <div>Datum</div><div>{fmtDateLong(cancelledNotice.date)}</div>
+            <div>Uhrzeit</div><div className="num">{cancelledNotice.time.slice(0,5)} Uhr</div>
+            <div>Personen</div><div className="num">{persons(cancelledNotice.party_size)}</div>
+            {cancelledNotice.guest_phone && <><div>Telefon</div><div className="num">{cancelledNotice.guest_phone}</div></>}
           </div>
-        </div>
+        </Dialog>
       )}
 
-      {/* RES DETAIL */}
+      {/* DETAILS mit Tischzuweisung */}
       {selectedRes && (
-        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.6)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:200,padding:"24px"}}
-          onClick={e=>{if(e.target===e.currentTarget)setSelectedRes(null);}}>
-          <div style={{background:"#fff",borderRadius:"20px",padding:"32px",width:"100%",maxWidth:"480px"}}>
-            <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"24px"}}>
-              <h3 style={{fontFamily:"var(--font-playfair),serif",fontSize:"22px",fontWeight:700,color:"#1A1A2E"}}>Reservierungsdetails</h3>
-              <button onClick={()=>setSelectedRes(null)} style={{background:"transparent",border:"none",color:"#6B6B80",cursor:"pointer",fontSize:"20px"}}>✕</button>
-            </div>
-            <div style={{background:"#F5F0EB",borderRadius:"12px",padding:"20px",marginBottom:"20px"}}>
-              {[
-                {l:"Gast", v:selectedRes.guest_name},
-                {l:"Telefon", v:selectedRes.guest_phone||"—"},
-                {l:"E-Mail", v:selectedRes.guest_email||"—"},
-                {l:"Datum", v:new Date(selectedRes.date).toLocaleDateString("de-AT",{weekday:"long",day:"numeric",month:"long",year:"numeric"})},
-                {l:"Uhrzeit", v:`${selectedRes.time.slice(0,5)} – ${minutesToTime(timeToMinutes(selectedRes.time)+(restaurant?.stay_duration||150))} Uhr`},
-                {l:"Personen", v:`${selectedRes.party_size} ${selectedRes.party_size===1?"Person":"Personen"}`},
-                {l:"Tisch", v:getTableNamesForRes(selectedRes)||"Nicht zugewiesen"},
-                {l:"Kanal", v:selectedRes.channel==="whatsapp"?"WhatsApp":selectedRes.channel==="online"?"Online":selectedRes.channel==="phone"?"Telefon":"Walk-in"},
-                ...(selectedRes.has_pet ? [{l:"Haustier", v:"Haustier dabei"}] : []),
-                ...(selectedRes.notes ? [{l:"Notizen", v:selectedRes.notes}] : []),
-              ].map((row,i,arr)=>(
-                <div key={i} style={{display:"flex",justifyContent:"space-between",padding:"8px 0",borderBottom:i<arr.length-1?"1px solid #EDE8E3":"none",fontSize:"14px",gap:"16px"}}>
-                  <span style={{color:"#6B6B80",flexShrink:0}}>{row.l}</span>
-                  <span style={{fontWeight:500,color:"#1A1A2E",textAlign:"right"}}>{row.v}</span>
-                </div>
-              ))}
-            </div>
-            <div style={{display:"flex",gap:"8px"}}>
-              <select value={selectedRes.status} onChange={async e=>{
-                await updateStatus(selectedRes.id, e.target.value);
-                setSelectedRes({...selectedRes, status: e.target.value});
-              }} style={{
-                flex:1,padding:"10px 12px",borderRadius:"8px",border:"1px solid #EDE8E3",
-                background:"#fff",color:"#1A1A2E",fontSize:"13px",fontFamily:"inherit",cursor:"pointer",outline:"none",
-              }}>
-                <option value="confirmed">✓ Bestätigt</option>
-                <option value="pending">◐ Ausstehend</option>
-                <option value="cancelled">✕ Storniert</option>
-                <option value="completed">● Abgeschlossen</option>
-              </select>
-              <button onClick={()=>setSelectedRes(null)} style={{flex:1,padding:"10px",borderRadius:"8px",background:"#FF5C35",border:"none",color:"#fff",fontSize:"13px",fontWeight:500,cursor:"pointer",fontFamily:"inherit"}}>
-                Schließen
-              </button>
-            </div>
+        <Dialog
+          title={selectedRes.guest_name}
+          text={`${fmtDateLong(selectedRes.date)} · ${selectedRes.time.slice(0,5)} bis ${minutesToTime(timeToMinutes(selectedRes.time) + stayDuration)} Uhr · ${persons(selectedRes.party_size)}`}
+          onClose={() => setSelectedRes(null)}
+          wide
+          footer={
+            assignChanged ? (
+              <>
+                <Btn variant="ghost" onClick={() => setAssignIds(null)}>Verwerfen</Btn>
+                <span className="spacer" />
+                <Btn variant="primary" busy={savingAssign} busyLabel="Wird gespeichert" onClick={() => assignTables(selectedRes, assignIds || [])}>Tisch speichern</Btn>
+              </>
+            ) : selectedRes.status === "pending" ? (
+              <>
+                <Btn variant="danger" onClick={() => askCancel(selectedRes)} disabled={confirmingRes}>Ablehnen</Btn>
+                <span className="spacer" />
+                <Btn variant="primary" busy={confirmingRes} busyLabel="Wird gespeichert" onClick={async () => { await confirmReservation(selectedRes); setSelectedRes(null); }}>Bestätigen</Btn>
+              </>
+            ) : selectedRes.status === "confirmed" ? (
+              <>
+                <Btn variant="danger" onClick={() => askStorno(selectedRes)}>Stornieren</Btn>
+                <span className="spacer" />
+                <Btn variant="secondary" onClick={async () => { await updateStatus(selectedRes.id, "completed"); setSelectedRes(null); }}>Abschließen</Btn>
+                <Btn variant="dark" onClick={() => setSelectedRes(null)}>Schließen</Btn>
+              </>
+            ) : selectedRes.status === "cancelled" ? (
+              <>
+                <Btn variant="danger" onClick={() => askDelete(selectedRes)}>Löschen</Btn>
+                <span className="spacer" />
+                <Btn variant="secondary" onClick={async () => { await updateStatus(selectedRes.id, "confirmed"); setSelectedRes(null); }}>Wiederherstellen</Btn>
+                <Btn variant="dark" onClick={() => setSelectedRes(null)}>Schließen</Btn>
+              </>
+            ) : (
+              <>
+                <Btn variant="secondary" onClick={async () => { await updateStatus(selectedRes.id, "confirmed"); setSelectedRes(null); }}>Wieder auf bestätigt</Btn>
+                <span className="spacer" />
+                <Btn variant="dark" onClick={() => setSelectedRes(null)}>Schließen</Btn>
+              </>
+            )
+          }
+        >
+          <div className="kv">
+            <div>Status</div><div><StatusText status={selectedRes.status} /></div>
+            <div>Kanal</div><div><Channel channel={selectedRes.channel} /></div>
+            <div>Telefon</div><div className="num">{selectedRes.guest_phone || <span className="muted">Keine Angabe</span>}</div>
+            <div>E-Mail</div><div>{selectedRes.guest_email || <span className="muted">Keine Angabe</span>}</div>
+            {selectedRes.has_pet && <><div>Haustier</div><div>Haustier dabei</div></>}
+            {selectedRes.notes && <><div>Notizen</div><div>{selectedRes.notes}</div></>}
           </div>
-        </div>
-      )}
 
-      {/* WALK-IN MODAL */}
-      {showWalkin && (
-        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.7)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:200,padding:"24px"}} onClick={e=>{if(e.target===e.currentTarget){setShowWalkin(false);setSuggestedTable(null);setSuggestedCombo(null);}}}>
-          <div style={{background:"#fff",borderRadius:"16px",padding:"28px",width:"100%",maxWidth:"460px",border:`1px solid ${border}`,maxHeight:"90vh",overflow:"auto"}}>
-            <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"20px"}}>
-              <h3 style={{fontFamily:"var(--font-playfair),serif",fontSize:"20px",fontWeight:700,color:text}}>Walk-in / Neue Reservierung</h3>
-              <button onClick={()=>{setShowWalkin(false);setSuggestedTable(null);setSuggestedCombo(null);}} style={{background:"transparent",border:"none",color:muted,cursor:"pointer",fontSize:"18px"}}>✕</button>
-            </div>
-            <div style={{display:"flex",flexDirection:"column",gap:"12px",marginBottom:"16px"}}>
-              <div>
-                <label style={{fontSize:"11px",fontWeight:600,color:muted,textTransform:"uppercase",letterSpacing:".5px",display:"block",marginBottom:"5px"}}>Name des Gastes *</label>
-                <input value={walkinName} onChange={e=>setWalkinName(e.target.value)} placeholder="Max Mustermann"
-                  style={{width:"100%",padding:"9px 12px",borderRadius:"8px",border:`1px solid ${border}`,background:"#f9f9f9",color:text,fontSize:"14px",fontFamily:"inherit",outline:"none"}}/>
-              </div>
-              <div>
-                <label style={{fontSize:"11px",fontWeight:600,color:muted,textTransform:"uppercase",letterSpacing:".5px",display:"block",marginBottom:"5px"}}>Telefon</label>
-                <input value={walkinPhone} onChange={e=>setWalkinPhone(e.target.value)} placeholder="+43 660 123456"
-                  style={{width:"100%",padding:"9px 12px",borderRadius:"8px",border:`1px solid ${border}`,background:"#f9f9f9",color:text,fontSize:"14px",fontFamily:"inherit",outline:"none"}}/>
-              </div>
-              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:"8px"}}>
-                <div>
-                  <label style={{fontSize:"11px",fontWeight:600,color:muted,textTransform:"uppercase",letterSpacing:".5px",display:"block",marginBottom:"5px"}}>Personen</label>
-                  <select value={walkinParty} onChange={e=>{setWalkinParty(e.target.value);setSuggestedTable(null);setSuggestedCombo(null);}}
-                    style={{width:"100%",padding:"9px 12px",borderRadius:"8px",border:`1px solid ${border}`,background:"#f9f9f9",color:text,fontSize:"14px",fontFamily:"inherit",outline:"none"}}>
-                    {[1,2,3,4,5,6,7,8,10,12,15,20,25,30].map(n=><option key={n} value={n}>{n}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label style={{fontSize:"11px",fontWeight:600,color:muted,textTransform:"uppercase",letterSpacing:".5px",display:"block",marginBottom:"5px"}}>Datum</label>
-                  <input type="date" value={walkinDate} onChange={e=>{setWalkinDate(e.target.value);setSuggestedTable(null);setSuggestedCombo(null);}}
-                    style={{width:"100%",padding:"9px 8px",borderRadius:"8px",border:`1px solid ${border}`,background:"#f9f9f9",color:text,fontSize:"13px",fontFamily:"inherit",outline:"none"}}/>
-                </div>
-                <div>
-                  <label style={{fontSize:"11px",fontWeight:600,color:muted,textTransform:"uppercase",letterSpacing:".5px",display:"block",marginBottom:"5px"}}>Uhrzeit</label>
-                  <input type="time" value={walkinTime} onChange={e=>{setWalkinTime(e.target.value);setSuggestedTable(null);setSuggestedCombo(null);}}
-                    style={{width:"100%",padding:"9px 8px",borderRadius:"8px",border:`1px solid ${border}`,background:"#f9f9f9",color:text,fontSize:"13px",fontFamily:"inherit",outline:"none"}}/>
-                </div>
-              </div>
-
-              {parseInt(walkinParty) >= (restaurant?.large_group_threshold || 15) ? (
-                <div style={{background:"rgba(252,211,77,.15)",border:"1px solid rgba(252,211,77,.3)",borderRadius:"10px",padding:"12px 14px",fontSize:"12px",color:"#D97706",lineHeight:1.5}}>
-                  ℹ Großgruppe — wird als ausstehend gespeichert und braucht manuelle Bestätigung.
-                </div>
+          {selectedRes.status !== "cancelled" && (
+            <div className="field">
+              <span className="field-label">Tisch{selectedIds.length !== 1 ? "e" : ""}{selectedIds.length > 0 ? `: ${tableNames(selectedIds, tables)}` : ": nicht zugewiesen"}</span>
+              {tables.length === 0 ? (
+                <div className="field-hint">Noch keine Tische angelegt.</div>
               ) : (
                 <>
-                  <button onClick={suggestTable} style={{
-                    padding:"10px",borderRadius:"8px",background:"rgba(255,92,53,.15)",border:"1px solid rgba(255,92,53,.25)",
-                    color:"#FF5C35",fontSize:"13px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",
-                  }}>
-                    KI: Tisch vorschlagen →
-                  </button>
-                  {(suggestedTable || suggestedCombo) ? (
-                    <div style={{background:"rgba(52,211,153,.1)",border:"1px solid rgba(52,211,153,.25)",borderRadius:"10px",padding:"12px 14px"}}>
-                      <div style={{fontSize:"12px",fontWeight:600,color:"#059669",marginBottom:"6px"}}>✓ Tisch verfügbar</div>
-                      {suggestedTable && (
-                        <>
-                          <div style={{fontSize:"14px",color:text,fontWeight:500}}>{suggestedTable.name} — {suggestedTable.capacity} Personen</div>
-                          <div style={{fontSize:"11px",color:muted,marginTop:"2px"}}>{walkinTime} – {minutesToTime(timeToMinutes(walkinTime)+stayDuration)} Uhr</div>
-                        </>
-                      )}
-                      {suggestedCombo && (
-                        <>
-                          <div style={{fontSize:"14px",color:text,fontWeight:500}}>
-                            Tische zusammen: {suggestedCombo.tables.map(t => t.name).join(" + ")}
-                          </div>
-                          <div style={{fontSize:"12px",color:muted,marginTop:"3px"}}>
-                            Zusammen {suggestedCombo.totalCapacity} Plätze · {walkinTime} – {minutesToTime(timeToMinutes(walkinTime)+stayDuration)} Uhr
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  ) : null}
+                  <div className="tiles" role="group" aria-label="Tisch zuweisen">
+                    {tables.map(t => {
+                      const on = selectedIds.includes(t.id);
+                      const busy = !on && isTableOccupied(t.id, selectedRes.date, selectedRes.time, reservations, stayDuration, selectedRes.id);
+                      return (
+                        <button
+                          key={t.id} type="button" className={`tile${busy ? " busy" : ""}`} aria-pressed={on}
+                          disabled={busy}
+                          title={busy ? `${t.name} ist zu dieser Zeit belegt` : undefined}
+                          onClick={() => setAssignIds(on ? selectedIds.filter(id => id !== t.id) : [...selectedIds, t.id])}
+                        >
+                          {t.name} <small>{t.capacity} Pl.{busy ? " · belegt" : ""}</small>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="field-hint">
+                    {selectedIds.length > 0
+                      ? `${capacityOf(tables.filter(t => selectedIds.includes(t.id)))} Plätze für ${persons(selectedRes.party_size)}${capacityOf(tables.filter(t => selectedIds.includes(t.id))) < selectedRes.party_size ? ", das reicht nicht" : ""}.`
+                      : "Antippen, um einen oder mehrere Tische zuzuweisen. Belegte Tische sind gestrichelt."}
+                  </div>
                 </>
               )}
             </div>
+          )}
+        </Dialog>
+      )}
 
-            <div style={{display:"flex",gap:"8px"}}>
-              <button onClick={()=>{setShowWalkin(false);setSuggestedTable(null);setSuggestedCombo(null);}} style={{
-                flex:1,padding:"10px",borderRadius:"8px",background:"transparent",border:`1px solid ${border}`,
-                color:muted,fontSize:"13px",cursor:"pointer",fontFamily:"inherit",
-              }}>Abbrechen</button>
-              {(suggestedTable || suggestedCombo || parseInt(walkinParty) >= (restaurant?.large_group_threshold || 15)) && (
-                <button onClick={saveWalkin} disabled={!walkinName||savingWalkin} style={{
-                  flex:2,padding:"10px",borderRadius:"8px",background:"#FF5C35",border:"none",
-                  color:"#fff",fontSize:"13px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",
-                  opacity:!walkinName||savingWalkin?0.6:1,
-                }}>
-                  {savingWalkin?"Wird gespeichert...":"✓ Bestätigen & eintragen"}
-                </button>
+      {/* WALK-IN */}
+      {showWalkin && (
+        <Dialog
+          title="Walk-in eintragen"
+          text="Der Tischvorschlag läuft automatisch mit, sobald Personen und Uhrzeit stehen."
+          onClose={closeWalkin}
+          wide
+          footer={
+            <>
+              <Btn variant="ghost" onClick={closeWalkin}>Abbrechen</Btn>
+              <Btn variant="primary" size="lg" onClick={saveWalkin} disabled={!walkinName.trim()} busy={savingWalkin} busyLabel="Wird gespeichert">
+                {isLargeWalkin ? "Als Anfrage eintragen" : walkinTableIds.length ? `Eintragen, ${tableNames(walkinTableIds, tables)}` : "Ohne Tisch eintragen"}
+              </Btn>
+            </>
+          }
+        >
+          <div className="form-grid">
+            <Field label="Name des Gastes" required htmlFor="wi-name">
+              <input id="wi-name" className="inp inp-lg" value={walkinName} onChange={e => setWalkinName(e.target.value)} placeholder="Nachname reicht" autoComplete="off" />
+            </Field>
+            <Field label="Telefon" htmlFor="wi-phone">
+              <input id="wi-phone" className="inp inp-lg" type="tel" value={walkinPhone} onChange={e => setWalkinPhone(e.target.value)} placeholder="Optional" />
+            </Field>
+          </div>
+          <div className="form-grid-3">
+            <Field label="Personen" htmlFor="wi-party">
+              <select id="wi-party" className="inp inp-lg num" value={walkinParty} onChange={e => { setWalkinParty(e.target.value); setWalkinChoice(null); }}>
+                {[1,2,3,4,5,6,7,8,9,10,12,14,15,16,18,20,25,30].map(n => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </Field>
+            <Field label="Datum" htmlFor="wi-date">
+              <input id="wi-date" className="inp inp-lg num" type="date" value={walkinDate} onChange={e => { if (e.target.value) setWalkinDate(e.target.value); setWalkinChoice(null); }} />
+            </Field>
+            <Field label="Uhrzeit" htmlFor="wi-time">
+              <input id="wi-time" className="inp inp-lg num" type="time" value={walkinTime} onChange={e => { if (e.target.value) setWalkinTime(e.target.value); setWalkinChoice(null); }} />
+            </Field>
+          </div>
+
+          {isLargeWalkin ? (
+            <div className="note attention">
+              Ab {largeThreshold} Personen wird der Eintrag als ausstehende Anfrage gespeichert und wartet unter Eingreifen auf deine Bestätigung.
+            </div>
+          ) : (
+            <div className="field">
+              <span className="field-label">
+                Tisch{walkinTableIds.length > 0 ? `: ${tableNames(walkinTableIds, tables)}` : ""}
+                {walkinChoice === null && walkinSuggestion ? <span className="muted" style={{ fontWeight: 400 }}> · Vorschlag</span> : null}
+              </span>
+              {tables.length === 0 ? (
+                <div className="note">Noch keine Tische angelegt. Der Walk-in wird ohne Tisch gespeichert.</div>
+              ) : (
+                <>
+                  <div className="tiles" role="group" aria-label="Tisch wählen">
+                    {tables.map(t => {
+                      const on = walkinTableIds.includes(t.id);
+                      const busy = !on && isTableOccupied(t.id, walkinDate, walkinTime, reservations, stayDuration);
+                      return (
+                        <button
+                          key={t.id} type="button" className={`tile${busy ? " busy" : ""}`} aria-pressed={on} disabled={busy}
+                          title={busy ? `${t.name} ist um ${walkinTime} Uhr belegt` : undefined}
+                          onClick={() => setWalkinChoice(on ? walkinTableIds.filter(id => id !== t.id) : [...walkinTableIds, t.id])}
+                        >
+                          {t.name} <small>{t.capacity} Pl.{busy ? " · belegt" : ""}</small>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="field-hint">
+                    {walkinTableIds.length > 0
+                      ? `${walkinCapacity} Plätze für ${persons(walkinPartyNum)}, ${walkinTime} bis ${minutesToTime(timeToMinutes(walkinTime) + stayDuration)} Uhr${walkinCapacity < walkinPartyNum ? ". Das reicht nicht" : ""}.`
+                      : walkinSuggestion === null && walkinChoice === null
+                        ? `Um ${walkinTime} Uhr ist kein passender Tisch frei. Andere Uhrzeit wählen, Tische antippen oder ohne Tisch eintragen.`
+                        : "Ohne Tisch eintragen oder einen Tisch antippen."}
+                  </div>
+                </>
               )}
             </div>
-          </div>
-        </div>
+          )}
+        </Dialog>
       )}
-    </div>
+
+      <ConfirmDialog state={confirm} busy={confirmBusy} onCancel={() => { if (!confirmBusy) setConfirm(null); }} />
+    </DashboardShell>
   );
 }

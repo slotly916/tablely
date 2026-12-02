@@ -2,13 +2,31 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  /* Body-Schrift: System-Stack. Bewusst KEIN Webfont-Sans (DM Sans/Inter/Geist) —
-     die Display-Schrift Playfair Display traegt die Persoenlichkeit, der Body
-     bleibt neutral und laedt null Bytes nach. */
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+/* ============================================================================
+   DESIGN-TOKENS — SINGLE SOURCE OF TRUTH
 
+   Alle Werte hier sind aus dem bestehenden Landing-Code extrahiert (page.tsx,
+   CookieConsent, PageShell), nichts ist neu erfunden. Neue Komponenten
+   (3D-Hero, Scroll-Animationen, Sticky-CTA, Buchungswege) bauen AUSSCHLIESSLICH
+   auf diesen Variablen auf. Wer eine Farbe, Schrift oder einen Abstand aendern
+   will, aendert ihn hier, nicht in einer Komponente.
+   ========================================================================== */
+
+:root {
+  /* ---- Schrift ----------------------------------------------------------
+     Body: System-Stack. Bewusst KEIN Webfont-Sans (DM Sans/Inter/Geist) —
+     die Display-Schrift Playfair Display traegt die Persoenlichkeit, der Body
+     bleibt neutral und laedt null Bytes nach. --font-playfair setzt next/font
+     im Root-Layout. */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  /* --font-display steht unten auf body, nicht hier: next/font setzt
+     --font-playfair per Klasse auf <body>. Auf :root waere die Variable beim
+     Berechnen noch unbekannt, --font-display damit ungueltig, und jede
+     Headline fiele still auf die System-Sans zurueck. */
+
+  /* ---- Farben ----------------------------------------------------------- */
   --orange: #FF5C35;
+  --orange-hover: #F04E28;
   --orange-light: #FF7A5A;
   --orange-pale: #FFF0EB;
 
@@ -19,9 +37,113 @@
   --dark: #1A1A2E;
   --muted: #5F5F73;
   --border: #E6E8EC;
+  --border-strong: #CBD0D8;
+  --whatsapp: #25D366;
+  --error: #E24B4A;
+  --error-pale: #FEE8E8;
+  --success: #25C281;
+  --success-pale: #E8F8F1;
+
+  /* Alpha-Stufen, wie sie die Landing verwendet (Badges, Hairlines, Text auf Dunkel) */
+  --orange-a07: rgba(255, 92, 53, .07);
+  --orange-a10: rgba(255, 92, 53, .10);
+  --orange-a12: rgba(255, 92, 53, .12);
+  --orange-a18: rgba(255, 92, 53, .18);
+  --orange-a28: rgba(255, 92, 53, .28);
+  --dark-a06: rgba(26, 26, 46, .06);
+  --dark-a72: rgba(26, 26, 46, .72);
+  --white-a04: rgba(255, 255, 255, .04);
+  --white-a06: rgba(255, 255, 255, .06);
+  --white-a08: rgba(255, 255, 255, .08);
+  --white-a10: rgba(255, 255, 255, .10);
+  --white-a12: rgba(255, 255, 255, .12);
+  --white-a45: rgba(255, 255, 255, .45);
+  --white-a50: rgba(255, 255, 255, .50);
+  --white-a55: rgba(255, 255, 255, .55);
+  --white-a60: rgba(255, 255, 255, .60);
+  --white-a62: rgba(255, 255, 255, .62);
+  --white-a85: rgba(255, 255, 255, .85);
+
+  /* ---- Typografie: Groessen ------------------------------------------------
+     Eine Groesse, eine Quelle: die Hero-Headline und die Hoehe des dunklen
+     Blocks haengen beide an --h1. KEIN zweiter font-size-Override in einer
+     Mediaquery (siehe CLAUDE.md, Regeln zur Naht). */
+  --h1: clamp(46px, 6.6vw, 92px);
+  --h2: clamp(30px, 4.5vw, 48px);
+  --h2-s: clamp(30px, 4vw, 44px);
+  --h2-xl: clamp(38px, 6vw, 64px);
+  --h2-cta: clamp(36px, 6vw, 58px);
+  --h3: clamp(22px, 2.8vw, 30px);
+  --h3-s: 24px;
+  --h3-xs: 21px;
+  --text-xl: 18px;
+  --text-lg: 17px;
+  --text-md: 16px;
+  --text: 15px;
+  --text-sm: 14px;
+  --text-xs: 13.5px;
+  --text-2xs: 13px;
+  --text-3xs: 12.5px;
+  --text-4xs: 12px;
+  --text-5xs: 11px;
+
+  /* ---- Typografie: Zeilenhoehe + Laufweite --------------------------------- */
+  --lh-h1: .98;
+  --lh-h2: 1.08;
+  --lh-h3: 1.2;
+  --lh-body: 1.8;
+  --lh-tight: 1.55;
+  --ls-h1: -0.04em;
+  --ls-h2: -0.03em;
+  --ls-h3: -0.022em;
+
+  /* ---- Radien ------------------------------------------------------------- */
+  --r-pill: 100px;
+  --r-xl: 28px;
+  --r-lg: 24px;
+  --r-md: 16px;
+  --r-sm: 14px;
+  --r-xs: 8px;
+  --r-device: 42px;
+  --r-screen: 34px;
+
+  /* ---- Schatten ----------------------------------------------------------- */
+  --shadow-hairline: 0 2px 6px rgba(26, 26, 46, .03);
+  --shadow-card: 0 24px 60px rgba(26, 26, 46, .10);
+  --shadow-soft: 0 18px 44px rgba(26, 26, 46, .10);
+  --shadow-float: 0 40px 80px rgba(26, 26, 46, .18);
+  --shadow-modal: 0 32px 90px rgba(26, 26, 46, .25);
+  --shadow-cta: 0 10px 30px rgba(255, 92, 53, .25);
+
+  /* ---- Abstaende / Raster -------------------------------------------------- */
+  --nav-h: 73px;
+  --section-y: 130px;
+  --section-y-s: 120px;
+  --section-y-l: 150px;
+  --section-x: 32px;
+  --container: 1080px;
+  --container-hero: 1180px;
+  --container-text: 960px;
+  --gap-xl: 80px;
+  --gap-lg: 60px;
+  --gap-md: 36px;
+  --gap-sm: 18px;
+
+  /* ---- Bewegung ------------------------------------------------------------
+     Eine Kurve fuer alles, was ein- oder ausblendet: starkes ease-out.
+     GSAP bekommt dieselbe Kurve als CustomEase "site" (src/lib/motion.ts). */
+  --ease: cubic-bezier(.16, 1, .3, 1);
+  --dur-fast: .2s;
+  --dur-ui: .25s;
+  --dur-enter: .45s;
+  --dur-hero: .62s;
+  --dur-reveal: .9s;
 }
 
 body {
+  /* Display-Schrift: Playfair aus next/font (Variable kommt per Klasse auf
+     body), Georgia als lokaler Ersatz. Siehe Hinweis oben im :root-Block. */
+  --font-display: var(--font-playfair), Georgia, serif;
   background: var(--paper);
   color: var(--dark);
   font-family: var(--font-sans);

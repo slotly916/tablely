@@ -67,10 +67,10 @@ export default function Toast({ toast, onClose }: { toast: ToastState; onClose: 
       style={{
         position: "fixed", bottom: "24px", left: "50%", transform: "translateX(-50%)",
         zIndex: 9999, maxWidth: "min(520px, calc(100vw - 32px))", width: "max-content",
-        display: "flex", alignItems: "flex-start", gap: "10px",
+        display: "flex", alignItems: "center", gap: "10px",
         background: c.bg, border: `1px solid ${c.border}`, borderRadius: "12px",
-        padding: "12px 14px", boxShadow: "0 12px 32px rgba(26,26,46,0.18)",
-        fontFamily: "var(--font-sans)", fontSize: "13px", lineHeight: 1.5, color: c.text,
+        padding: "12px 14px", boxShadow: "var(--shadow-soft)",
+        fontFamily: "var(--font-sans)", fontSize: "14px", lineHeight: 1.5, color: c.text,
       }}
     >
       <span style={{ flexShrink: 0, marginTop: "1px" }}>
@@ -91,11 +91,15 @@ export default function Toast({ toast, onClose }: { toast: ToastState; onClose: 
         aria-label="Meldung schliessen"
         style={{
           flexShrink: 0, background: "transparent", border: "none", cursor: "pointer",
-          color: c.text, opacity: 0.5, fontSize: "16px", lineHeight: 1, padding: "0 2px",
-          fontFamily: "inherit",
+          color: c.text, opacity: 0.6, lineHeight: 1, fontFamily: "inherit",
+          // Tippziel 36 px, ohne die Zeile hoeher zu machen.
+          width: "36px", height: "36px", margin: "-8px -10px -8px 0", display: "flex",
+          alignItems: "center", justifyContent: "center", borderRadius: "8px",
         }}
       >
-        ×
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </svg>
       </button>
     </div>
   );

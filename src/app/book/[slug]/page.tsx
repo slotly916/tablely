@@ -2,6 +2,9 @@
 
 import React, { useState, useEffect } from "react";
 import { createClient } from "@/lib/supabase";
+import Link from "next/link";
+import AppShell from "@/components/AppShell";
+import { Btn, Field, Icon, IconBtn } from "@/components/DashboardUi";
 
 type Restaurant = {
   id: string;
@@ -28,7 +31,11 @@ type OpeningHour = {
   is_closed: boolean;
 };
 
-const STEPS = ["Datum & Zeit", "Deine Daten", "Bestätigung"];
+const STEPS = ["Datum und Zeit", "Deine Daten", "Bestätigung"];
+
+function fmtLong(date: string, withYear = false) {
+  return new Date(`${date}T00:00:00`).toLocaleDateString("de-AT", { weekday: "long", day: "numeric", month: "long", ...(withYear ? { year: "numeric" } : {}) });
+}
 
 function CustomCalendar({ value, onChange, minDate, isAvailable }: {
   value: string;
@@ -67,20 +74,16 @@ function CustomCalendar({ value, onChange, minDate, isAvailable }: {
   for (let d = 1; d <= daysInMonth; d++) cells.push(d);
 
   return (
-    <div style={{background:"#fff",border:"1.5px solid #F0EBE3",borderRadius:"14px",padding:"16px",userSelect:"none"}}>
-      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"16px"}}>
-        <button onClick={prevMonth} style={{width:"32px",height:"32px",borderRadius:"8px",border:"1.5px solid #F0EBE3",background:"transparent",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",color:"#6B6B80"}}>
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M9 2L4 7l5 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>
-        </button>
-        <span style={{fontSize:"15px",fontWeight:600,color:"#1A1A2E"}}>{MONTHS[viewMonth]} {viewYear}</span>
-        <button onClick={nextMonth} style={{width:"32px",height:"32px",borderRadius:"8px",border:"1.5px solid #F0EBE3",background:"transparent",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",color:"#6B6B80"}}>
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M5 2l5 5-5 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>
-        </button>
+    <div className="cal">
+      <div className="cal-head">
+        <IconBtn name="chevron-left" label="Vorheriger Monat" onClick={prevMonth} />
+        <span className="cal-month">{MONTHS[viewMonth]} {viewYear}</span>
+        <IconBtn name="chevron-right" label="Nächster Monat" onClick={nextMonth} />
       </div>
-      <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:"4px",marginBottom:"8px"}}>
-        {DAYS_SHORT.map(d => <div key={d} style={{textAlign:"center",fontSize:"11px",fontWeight:600,color:"#6B6B80",padding:"4px 0"}}>{d}</div>)}
+      <div className="cal-grid" aria-hidden="true">
+        {DAYS_SHORT.map(d => <div key={d} className="cal-dow">{d}</div>)}
       </div>
-      <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:"3px"}}>
+      <div className="cal-grid">
         {cells.map((day, i) => {
           if (!day) return <div key={i}/>;
           const dateStr = formatDate(viewYear, viewMonth, day);
@@ -89,21 +92,19 @@ function CustomCalendar({ value, onChange, minDate, isAvailable }: {
           const available = !isPast && isAvailable(dateStr);
           const isToday = dateStr === minDate;
           return (
-            <button key={i} onClick={() => !isPast && available && onChange(dateStr)} style={{
-              width:"100%",padding:"7px 0",borderRadius:"7px",fontSize:"12px",fontWeight:isSelected?600:400,
-              cursor: isPast || !available ? "not-allowed" : "pointer",
-              border: isToday && !isSelected ? "1.5px solid #FF5C35" : "1.5px solid transparent",
-              background: isSelected ? "#FF5C35" : "transparent",
-              color: isSelected ? "#fff" : isPast ? "#D0CCC8" : !available ? "#D0CCC8" : "#1A1A2E",
-              opacity: isPast ? 0.4 : 1, transition:"all 0.15s", textAlign:"center",
-            }}>{day}</button>
+            <button
+              key={i} type="button"
+              className={`cal-day num${isToday ? " today" : ""}${isPast || !available ? " off" : ""}`}
+              aria-pressed={isSelected}
+              aria-label={fmtLong(dateStr)}
+              disabled={isPast || !available}
+              onClick={() => !isPast && available && onChange(dateStr)}
+            >{day}</button>
           );
         })}
       </div>
       {value && (
-        <div style={{marginTop:"12px",paddingTop:"12px",borderTop:"1px solid #F0EBE3",fontSize:"13px",color:"#6B6B80",textAlign:"center"}}>
-          Gewählt: <strong style={{color:"#1A1A2E"}}>{new Date(value).toLocaleDateString("de-AT",{weekday:"long",day:"numeric",month:"long"})}</strong>
-        </div>
+        <div className="cal-foot">Gewählt: <strong style={{ color: "var(--dark)" }}>{fmtLong(value)}</strong></div>
       )}
     </div>
   );
@@ -131,8 +132,6 @@ export default function BookingPage({ params }: { params: Promise<{ slug: string
   const [notes, setNotes] = useState("");
   const [hasPet, setHasPet] = useState(false);
   const [error, setError] = useState("");
-
-  useEffect(() => { loadRestaurant(); }, []);
 
   async function loadRestaurant() {
     const supabase = createClient();
@@ -170,6 +169,9 @@ export default function BookingPage({ params }: { params: Promise<{ slug: string
     setHours(hrs || []);
     setLoading(false);
   }
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { loadRestaurant(); }, []);
 
   function getAvailableTimes() {
     if (!date) return [];
@@ -314,7 +316,7 @@ export default function BookingPage({ params }: { params: Promise<{ slug: string
           });
         } catch {}
       }
-      
+
       setIsLargeGroup(true);
       setSuccess(true);
       return;
@@ -380,246 +382,207 @@ export default function BookingPage({ params }: { params: Promise<{ slug: string
 
   const todayStr = new Date().toISOString().split("T")[0];
   const availableTimes = getAvailableTimes();
+  const threshold = restaurant?.large_group_threshold || 15;
+  const large = parseInt(partySize) >= threshold;
+
+  // Kopf der Seite: der Restaurantname ist die H1 (SEO, siehe layout.tsx).
+  const brand = (
+    <div>
+      <h1 className="app-brand-title">{restaurant?.name || "Reservierung"}</h1>
+      {restaurant?.address && <div className="app-brand-sub">{restaurant.address}</div>}
+    </div>
+  );
+  const powered = <Link href="/" className="link" style={{ color: "var(--muted)", fontWeight: 500 }}>Reservierung mit <span style={{ color: "var(--orange)" }}>Butlery</span></Link>;
 
   if (loading) return (
-    <div style={{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",background:"#FFFAF5",fontFamily:"var(--font-sans)"}}>
-      <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
-      <div style={{width:"24px",height:"24px",borderRadius:"50%",border:"2px solid #F0EBE3",borderTopColor:"#FF5C35",animation:"spin 0.7s linear infinite"}}/>
-    </div>
+    <AppShell width="md" brand={<div className="sk" style={{ width: 180, height: 18 }} />}>
+      <div className="app-card" aria-busy="true">
+        <div className="sk" style={{ height: 3, marginBottom: 28 }} />
+        <div className="sk" style={{ height: 22, width: "55%", marginBottom: 10 }} />
+        <div className="sk" style={{ height: 14, width: "70%", marginBottom: 24 }} />
+        <div className="sk" style={{ height: 280 }} />
+      </div>
+    </AppShell>
   );
 
   if (loadError) return (
-    <div style={{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",background:"#FFFAF5",fontFamily:"var(--font-sans)",flexDirection:"column",gap:"16px",textAlign:"center",padding:"24px"}}>
-      <div style={{width:"52px",height:"52px",borderRadius:"50%",background:"#FEE8E8",border:"1px solid rgba(226,75,74,.25)",display:"flex",alignItems:"center",justifyContent:"center"}}>
-        <svg width="22" height="22" viewBox="0 0 22 22" fill="none"><circle cx="11" cy="11" r="9" stroke="#E24B4A" strokeWidth="1.6"/><path d="M11 6.5v5.5M11 15v.5" stroke="#E24B4A" strokeWidth="1.8" strokeLinecap="round"/></svg>
+    <AppShell width="sm" brand={brand} right={powered}>
+      <div className="app-card center" role="alert">
+        <span className="warn-mark"><Icon name="warning" size={22} /></span>
+        <h2 className="app-title">Kurz nicht erreichbar</h2>
+        <p className="app-sub">{loadError}</p>
+        <div style={{ marginTop: 20 }}>
+          <Btn variant="primary" size="lg" onClick={() => { setLoading(true); loadRestaurant(); }}>Erneut versuchen</Btn>
+        </div>
+        {restaurant?.phone && <p className="field-hint" style={{ marginTop: 16 }}>Oder ruf direkt an: <strong>{restaurant.phone}</strong></p>}
       </div>
-      <div style={{fontFamily:"Georgia,serif",fontSize:"22px",fontWeight:700,color:"#1A1A2E"}}>Kurz nicht erreichbar</div>
-      <div style={{fontSize:"15px",color:"#6B6B80",maxWidth:"420px",lineHeight:1.6}}>{loadError}</div>
-      <button onClick={() => { setLoading(true); loadRestaurant(); }} style={{
-        padding:"12px 26px",borderRadius:"10px",background:"#FF5C35",border:"none",color:"#fff",
-        fontSize:"15px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",
-      }}>Erneut versuchen</button>
-      {restaurant?.phone && (
-        <div style={{fontSize:"13px",color:"#6B6B80"}}>Oder ruf uns direkt an: <strong style={{color:"#1A1A2E"}}>{restaurant.phone}</strong></div>
-      )}
-    </div>
+    </AppShell>
   );
 
   if (notFound) return (
-    <div style={{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",background:"#FFFAF5",fontFamily:"var(--font-sans)",flexDirection:"column",gap:"16px",textAlign:"center",padding:"24px"}}>
-      <div style={{fontFamily:"Georgia,serif",fontSize:"22px",fontWeight:700,color:"#1A1A2E"}}>Restaurant nicht gefunden</div>
-      <div style={{fontSize:"15px",color:"#6B6B80"}}>Dieser Buchungslink ist nicht gültig.</div>
-      <a href="/" style={{color:"#FF5C35",fontSize:"14px",textDecoration:"none",fontWeight:500}}>← tablely.at</a>
-    </div>
+    <AppShell width="sm">
+      <div className="app-card center">
+        <h2 className="app-title">Restaurant nicht gefunden</h2>
+        <p className="app-sub">Dieser Buchungslink ist nicht gültig.</p>
+        <div style={{ marginTop: 20 }}><Link href="/" className="link">Zur Startseite</Link></div>
+      </div>
+    </AppShell>
   );
 
   if (success) return (
-    <div style={{minHeight:"100vh",background:"#FFFAF5",fontFamily:"var(--font-sans)",display:"flex",alignItems:"center",justifyContent:"center",padding:"24px"}}>
-      <div style={{maxWidth:"480px",width:"100%",textAlign:"center"}}>
-        <div style={{width:"72px",height:"72px",borderRadius:"50%",background:isLargeGroup?"#FFF7E0":"#E8F8F1",border:`2px solid ${isLargeGroup?"#FCD34D":"#25C281"}`,display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 24px"}}>
-          {isLargeGroup ? (
-            <svg width="28" height="28" viewBox="0 0 28 28" fill="none"><circle cx="14" cy="14" r="11" stroke="#D97706" strokeWidth="2"/><path d="M14 9v6M14 19v.5" stroke="#D97706" strokeWidth="2" strokeLinecap="round"/></svg>
-          ) : (
-            <svg width="28" height="28" viewBox="0 0 28 28" fill="none"><path d="M5 14l6 6L23 8" stroke="#25C281" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
-          )}
-        </div>
-        <h1 style={{fontFamily:"Georgia,serif",fontSize:"32px",fontWeight:700,color:"#1A1A2E",letterSpacing:"-1px",marginBottom:"12px"}}>
-          {isLargeGroup ? "Anfrage gesendet!" : "Reservierung bestätigt!"}
-        </h1>
-        <p style={{fontSize:"16px",color:"#6B6B80",lineHeight:1.7,marginBottom:"32px",fontWeight:300}}>
-          {isLargeGroup ? (
-            <>Vielen Dank, <strong style={{color:"#1A1A2E"}}>{guestName}</strong>. Deine Anfrage für eine Gruppe ab {restaurant?.large_group_threshold || 15} Personen wurde an <strong style={{color:"#1A1A2E"}}>{restaurant?.name}</strong> gesendet. Das Team meldet sich persönlich bei dir.</>
-          ) : (
-            <>Vielen Dank, <strong style={{color:"#1A1A2E"}}>{guestName}</strong>. Deine Reservierung bei <strong style={{color:"#1A1A2E"}}>{restaurant?.name}</strong> am <strong style={{color:"#1A1A2E"}}>{new Date(date).toLocaleDateString("de-AT",{weekday:"long",day:"numeric",month:"long"})}</strong> um <strong style={{color:"#1A1A2E"}}>{time} Uhr</strong> für <strong style={{color:"#1A1A2E"}}>{partySize} {parseInt(partySize)===1?"Person":"Personen"}</strong> ist bestätigt.</>
-          )}
+    <AppShell width="sm" brand={brand} right={powered}>
+      <div className="app-card center" role="status">
+        <span className={isLargeGroup ? "warn-mark" : "ok-mark"}><Icon name={isLargeGroup ? "clock" : "check"} size={24} /></span>
+        <h2 className="app-title">{isLargeGroup ? "Anfrage gesendet" : "Reservierung bestätigt"}</h2>
+        <p className="app-sub">
+          {isLargeGroup
+            ? <>Danke, {guestName}. Deine Anfrage für eine Gruppe ab {threshold} Personen ist bei <strong>{restaurant?.name}</strong> angekommen. Das Team meldet sich persönlich bei dir.</>
+            : <>Danke, {guestName}. Dein Tisch bei <strong>{restaurant?.name}</strong> ist reserviert.</>}
         </p>
-        <div style={{background:"#FFF0EB",border:"1px solid rgba(255,92,53,0.15)",borderRadius:"14px",padding:"20px",marginBottom:"24px",textAlign:"left"}}>
-          <div style={{fontSize:"11px",fontWeight:600,color:"#FF5C35",textTransform:"uppercase",letterSpacing:"0.8px",marginBottom:"12px"}}>Reservierungsdetails</div>
-          {[
-            {l:"Restaurant", v:restaurant?.name||""},
-            {l:"Datum", v:new Date(date).toLocaleDateString("de-AT",{weekday:"long",day:"numeric",month:"long",year:"numeric"})},
-            {l:"Uhrzeit", v:`${time} Uhr`},
-            {l:"Personen", v:`${partySize} ${parseInt(partySize)===1?"Person":"Personen"}`},
-          ].map((r,i) => (
-            <div key={i} style={{display:"flex",justifyContent:"space-between",padding:"6px 0",borderBottom:i<3?"1px solid rgba(255,92,53,0.1)":"none",fontSize:"14px"}}>
-              <span style={{color:"#6B6B80"}}>{r.l}</span>
-              <span style={{fontWeight:500,color:"#1A1A2E"}}>{r.v}</span>
-            </div>
-          ))}
+        <div className="kv" style={{ textAlign: "left", marginTop: 22 }}>
+          <div>Datum</div><div>{fmtLong(date, true)}</div>
+          <div>Uhrzeit</div><div className="num">{time} Uhr</div>
+          <div>Personen</div><div className="num">{partySize} {parseInt(partySize)===1?"Person":"Personen"}</div>
+          <div>Name</div><div>{guestName}</div>
         </div>
-        {restaurant?.phone && (
-          <p style={{fontSize:"13px",color:"#6B6B80"}}>Bei Fragen erreichst du uns unter <strong style={{color:"#1A1A2E"}}>{restaurant.phone}</strong></p>
-        )}
+        {restaurant?.phone && <p className="field-hint" style={{ marginTop: 16 }}>Bei Fragen erreichst du das Restaurant unter <strong>{restaurant.phone}</strong>.</p>}
       </div>
-    </div>
+    </AppShell>
   );
 
   return (
-    <div style={{minHeight:"100vh",background:"#FFFAF5",fontFamily:"var(--font-sans)"}}>
-      <style>{`
-        /* Kein Google-Fonts-@import mehr: die Buchungsseite setzt durchgehend
-           Georgia und hat Playfair nie verwendet. Der Request hat den
-           Seitenaufbau nur verzögert. */
-        * { box-sizing: border-box; }
-        input:focus, select:focus, textarea:focus { border-color: #FF5C35 !important; outline: none; }
-        select { appearance: none; -webkit-appearance: none; }
-        .time-slot:hover { background: #FFF0EB !important; border-color: rgba(255,92,53,0.3) !important; color: #FF5C35 !important; }
-        .time-slot.selected { background: #FF5C35 !important; border-color: #FF5C35 !important; color: #fff !important; }
-        .next-btn:hover { background: #FF7A5A !important; transform: translateY(-1px); }
-      `}</style>
-
-      <header style={{borderBottom:"1px solid #F0EBE3",padding:"16px 24px",display:"flex",alignItems:"center",justifyContent:"space-between",background:"#fff"}}>
-        <div>
-          {/* Der Restaurantname ist die Überschrift dieser Seite. Vorher ein
-              div, also hatte die Buchungsseite gar keine H1. Styles bleiben
-              identisch (inkl. margin:0), die Darstellung ändert sich nicht. */}
-          <h1 style={{fontFamily:"Georgia,serif",fontSize:"18px",fontWeight:700,color:"#1A1A2E",margin:0}}>{restaurant?.name}</h1>
-          {restaurant?.address && <div style={{fontSize:"12px",color:"#6B6B80",marginTop:"2px"}}>{restaurant.address}</div>}
-        </div>
-        <a href="/" style={{fontFamily:"Georgia,serif",fontSize:"14px",color:"#6B6B80",textDecoration:"none"}}>
-          powered by <span style={{color:"#FF5C35"}}>Butlery</span>
-        </a>
-      </header>
-
-      <div style={{maxWidth:"560px",margin:"0 auto",padding:"40px 24px"}}>
-        <div style={{display:"flex",gap:"8px",marginBottom:"40px"}}>
-          {STEPS.map((s,i) => (
-            <div key={i} style={{flex:1}}>
-              <div style={{height:"3px",borderRadius:"2px",background:i<=step?"#FF5C35":"#F0EBE3",transition:"background 0.3s",marginBottom:"8px"}}/>
-              <div style={{fontSize:"11px",fontWeight:i===step?600:400,color:i===step?"#FF5C35":i<step?"#1A1A2E":"#6B6B80"}}>{s}</div>
+    <AppShell width="md" brand={brand} right={powered}>
+      <div className="app-card">
+        <div className="steps" aria-label="Fortschritt">
+          {STEPS.map((s, i) => (
+            <div key={i} className={`step${i < step ? " done" : i === step ? " active" : ""}`}>
+              <div className="step-bar" />
+              <div className="step-label">{s}</div>
             </div>
           ))}
         </div>
 
         {step === 0 && (
           <div>
-            <h2 style={{fontFamily:"Georgia,serif",fontSize:"26px",fontWeight:700,color:"#1A1A2E",letterSpacing:"-0.5px",marginBottom:"6px"}}>Wann möchtest du kommen?</h2>
-            <p style={{fontSize:"14px",color:"#6B6B80",marginBottom:"28px",fontWeight:300}}>Wähle Datum, Uhrzeit und Personenzahl.</p>
-            <div style={{display:"flex",flexDirection:"column",gap:"20px"}}>
-              <div>
-                <label style={{fontSize:"12px",fontWeight:500,color:"#6B6B80",textTransform:"uppercase",letterSpacing:"0.5px",display:"block",marginBottom:"8px"}}>Datum</label>
+            <div className="app-head">
+              <h2 className="app-title">Wann möchtest du kommen?</h2>
+              <p className="app-sub">Datum, Personenzahl und Uhrzeit wählen.</p>
+            </div>
+            <div className="form" style={{ gap: 22 }}>
+              <div className="field">
+                <span className="field-label">Datum</span>
                 <CustomCalendar value={date} onChange={(d) => { setDate(d); setTime(""); }} minDate={todayStr} isAvailable={isDateAvailable}/>
-                {date && !isDateAvailable(date) && <p style={{fontSize:"13px",color:"#E24B4A",marginTop:"6px"}}>An diesem Tag ist das Restaurant geschlossen.</p>}
+                {date && !isDateAvailable(date) && <div className="note error">An diesem Tag ist das Restaurant geschlossen.</div>}
               </div>
-              <div>
-                <label style={{fontSize:"12px",fontWeight:500,color:"#6B6B80",textTransform:"uppercase",letterSpacing:"0.5px",display:"block",marginBottom:"8px"}}>Personenzahl</label>
-                <div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:"8px"}}>
+              <div className="field">
+                <span className="field-label">Personen</span>
+                <div className="choices" role="group" aria-label="Personenzahl">
                   {[1,2,3,4,5,6,7,8,9,10,12,15,20,25,30].map(n => (
-                    <button key={n} onClick={() => setPartySize(String(n))} style={{
-                      padding:"10px 4px",borderRadius:"10px",fontSize:"14px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",border:"1.5px solid",transition:"all 0.15s",textAlign:"center",
-                      background: partySize===String(n) ? "#FF5C35" : "#fff",
-                      color: partySize===String(n) ? "#fff" : "#1A1A2E",
-                      borderColor: partySize===String(n) ? "#FF5C35" : "#F0EBE3",
-                    }}>{n}</button>
+                    <button key={n} type="button" className="tile num" aria-pressed={partySize===String(n)} onClick={() => setPartySize(String(n))}>{n}</button>
                   ))}
                 </div>
-                {parseInt(partySize) >= (restaurant?.large_group_threshold || 15) && (
-                  <div style={{marginTop:"10px",padding:"10px 14px",background:"rgba(252,211,77,.15)",border:"1px solid rgba(252,211,77,.3)",borderRadius:"10px",fontSize:"12px",color:"#D97706",lineHeight:1.5}}>
-                    ℹ Für Gruppen ab {restaurant?.large_group_threshold || 15} Personen meldet sich das Team persönlich bei dir.
-                  </div>
+                {large && (
+                  <div className="note attention">Für Gruppen ab {threshold} Personen meldet sich das Team persönlich bei dir.</div>
                 )}
               </div>
               {date && isDateAvailable(date) && (
-                <div>
-                  <label style={{fontSize:"12px",fontWeight:500,color:"#6B6B80",textTransform:"uppercase",letterSpacing:"0.5px",display:"block",marginBottom:"8px"}}>Uhrzeit</label>
-                  {availableTimes.length === 0 ? <p style={{fontSize:"14px",color:"#6B6B80"}}>Keine verfügbaren Zeiten.</p> : (
-                    <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:"8px"}}>
+                <div className="field">
+                  <span className="field-label">Uhrzeit</span>
+                  {availableTimes.length === 0 ? <div className="field-hint">Keine verfügbaren Zeiten.</div> : (
+                    <div className="choices slots" role="group" aria-label="Uhrzeit">
                       {availableTimes.map(t => (
-                        <button key={t} className={`time-slot${time===t?" selected":""}`} onClick={() => setTime(t)} style={{
-                          padding:"10px",borderRadius:"8px",fontSize:"14px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",border:"1.5px solid #F0EBE3",background:"#fff",color:"#1A1A2E",transition:"all 0.15s",
-                        }}>{t}</button>
+                        <button key={t} type="button" className="tile num" aria-pressed={time===t} onClick={() => setTime(t)}>{t}</button>
                       ))}
                     </div>
                   )}
                 </div>
               )}
+              {error && <div className="note error" role="alert">{error}</div>}
+              <Btn variant="primary" size="lg" block onClick={() => {
+                if (!date) { setError("Bitte Datum wählen."); return; }
+                if (!isDateAvailable(date)) { setError("Restaurant an diesem Tag geschlossen."); return; }
+                if (!time) { setError("Bitte Uhrzeit wählen."); return; }
+                setError(""); setStep(1);
+              }}>Weiter</Btn>
             </div>
-            <button className="next-btn" onClick={() => {
-              if (!date) { setError("Bitte Datum wählen."); return; }
-              if (!isDateAvailable(date)) { setError("Restaurant an diesem Tag geschlossen."); return; }
-              if (!time) { setError("Bitte Uhrzeit wählen."); return; }
-              setError(""); setStep(1);
-            }} style={{width:"100%",marginTop:"32px",padding:"14px",background:"#FF5C35",color:"#fff",border:"none",borderRadius:"10px",fontSize:"15px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",transition:"all 0.2s"}}>Weiter →</button>
-            {error && <p style={{color:"#E24B4A",fontSize:"13px",marginTop:"10px",textAlign:"center"}}>{error}</p>}
           </div>
         )}
 
         {step === 1 && (
           <div>
-            <h2 style={{fontFamily:"Georgia,serif",fontSize:"26px",fontWeight:700,color:"#1A1A2E",letterSpacing:"-0.5px",marginBottom:"6px"}}>Deine Kontaktdaten</h2>
-            <p style={{fontSize:"14px",color:"#6B6B80",marginBottom:"28px",fontWeight:300}}>Damit wir deine Reservierung bestätigen können.</p>
-            <div style={{background:"#FFF0EB",border:"1px solid rgba(255,92,53,0.15)",borderRadius:"12px",padding:"14px 16px",marginBottom:"24px",display:"flex",gap:"16px",flexWrap:"wrap"}}>
-              <div style={{fontSize:"13px",color:"#1A1A2E"}}><span style={{color:"#6B6B80"}}>Datum: </span><strong>{new Date(date).toLocaleDateString("de-AT",{weekday:"short",day:"numeric",month:"short"})}</strong></div>
-              <div style={{fontSize:"13px",color:"#1A1A2E"}}><span style={{color:"#6B6B80"}}>Uhrzeit: </span><strong>{time} Uhr</strong></div>
-              <div style={{fontSize:"13px",color:"#1A1A2E"}}><span style={{color:"#6B6B80"}}>Personen: </span><strong>{partySize}</strong></div>
+            <div className="app-head">
+              <h2 className="app-title">Deine Kontaktdaten</h2>
+              <p className="app-sub">Damit das Restaurant deine Reservierung bestätigen kann.</p>
             </div>
-            <div style={{display:"flex",flexDirection:"column",gap:"16px"}}>
-              <div><label style={{fontSize:"12px",fontWeight:500,color:"#6B6B80",textTransform:"uppercase",letterSpacing:"0.5px",display:"block",marginBottom:"6px"}}>Name *</label><input style={{width:"100%",padding:"12px 14px",border:"1.5px solid #F0EBE3",borderRadius:"10px",fontSize:"15px",fontFamily:"inherit",color:"#1A1A2E",background:"#fff"}} type="text" placeholder="Maria Muster" value={guestName} onChange={e => setGuestName(e.target.value)}/></div>
-              <div><label style={{fontSize:"12px",fontWeight:500,color:"#6B6B80",textTransform:"uppercase",letterSpacing:"0.5px",display:"block",marginBottom:"6px"}}>Telefon</label><input style={{width:"100%",padding:"12px 14px",border:"1.5px solid #F0EBE3",borderRadius:"10px",fontSize:"15px",fontFamily:"inherit",color:"#1A1A2E",background:"#fff"}} type="tel" placeholder="+43 660 123456" value={guestPhone} onChange={e => setGuestPhone(e.target.value)}/></div>
-              <div><label style={{fontSize:"12px",fontWeight:500,color:"#6B6B80",textTransform:"uppercase",letterSpacing:"0.5px",display:"block",marginBottom:"6px"}}>E-Mail</label><input style={{width:"100%",padding:"12px 14px",border:"1.5px solid #F0EBE3",borderRadius:"10px",fontSize:"15px",fontFamily:"inherit",color:"#1A1A2E",background:"#fff"}} type="email" placeholder="maria@email.at" value={guestEmail} onChange={e => setGuestEmail(e.target.value)}/></div>
+            <div className="note" style={{ display: "flex", gap: 18, flexWrap: "wrap", marginBottom: 18 }}>
+              <span><span className="muted">Datum </span><strong>{new Date(`${date}T00:00:00`).toLocaleDateString("de-AT",{weekday:"short",day:"numeric",month:"short"})}</strong></span>
+              <span><span className="muted">Uhrzeit </span><strong className="num">{time} Uhr</strong></span>
+              <span><span className="muted">Personen </span><strong className="num">{partySize}</strong></span>
+            </div>
+            <div className="form">
+              <Field label="Name" required htmlFor="bk-name">
+                <input id="bk-name" className="inp inp-lg" type="text" placeholder="Vor- und Nachname" value={guestName} onChange={e => setGuestName(e.target.value)} autoComplete="name" />
+              </Field>
+              <div className="form-grid">
+                <Field label="Telefon" htmlFor="bk-phone" hint="Für Rückfragen und Erinnerungen.">
+                  <input id="bk-phone" className="inp inp-lg" type="tel" placeholder="+43 660 1234567" value={guestPhone} onChange={e => setGuestPhone(e.target.value)} autoComplete="tel" />
+                </Field>
+                <Field label="E-Mail" htmlFor="bk-email" hint="Du bekommst eine Bestätigung per Mail.">
+                  <input id="bk-email" className="inp inp-lg" type="email" placeholder="du@beispiel.at" value={guestEmail} onChange={e => setGuestEmail(e.target.value)} autoComplete="email" />
+                </Field>
+              </div>
               {restaurant?.allow_pets && (
-                <div>
-                  <label style={{fontSize:"12px",fontWeight:500,color:"#6B6B80",textTransform:"uppercase",letterSpacing:"0.5px",display:"block",marginBottom:"6px"}}>Bringen Sie ein Haustier mit?</label>
-                  <div style={{display:"flex",gap:"8px"}}>
+                <div className="field">
+                  <span className="field-label">Bringst du ein Haustier mit?</span>
+                  <div className="tiles" role="group" aria-label="Haustier">
                     {[{v:false,l:"Nein"},{v:true,l:"Ja"}].map(o => (
-                      <button key={o.l} onClick={() => setHasPet(o.v)} style={{
-                        flex:1,padding:"10px",borderRadius:"10px",fontSize:"14px",fontWeight:500,cursor:"pointer",
-                        fontFamily:"inherit",border:"1.5px solid",transition:"all 0.15s",
-                        background: hasPet===o.v ? "#FF5C35" : "#fff",
-                        color: hasPet===o.v ? "#fff" : "#1A1A2E",
-                        borderColor: hasPet===o.v ? "#FF5C35" : "#F0EBE3",
-                      }}>{o.l}</button>
+                      <button key={o.l} type="button" className="tile" aria-pressed={hasPet===o.v} onClick={() => setHasPet(o.v)} style={{ minWidth: 96, justifyContent: "center" }}>{o.l}</button>
                     ))}
                   </div>
                 </div>
               )}
-              <div><label style={{fontSize:"12px",fontWeight:500,color:"#6B6B80",textTransform:"uppercase",letterSpacing:"0.5px",display:"block",marginBottom:"6px"}}>Sonderwünsche</label><textarea style={{width:"100%",padding:"12px 14px",border:"1.5px solid #F0EBE3",borderRadius:"10px",fontSize:"15px",fontFamily:"inherit",color:"#1A1A2E",background:"#fff",minHeight:"80px",resize:"vertical",lineHeight:"1.5"}} placeholder="Allergien, Anlass, Sitzplatzwunsch..." value={notes} onChange={e => setNotes(e.target.value)}/></div>
-            </div>
-            {error && <p style={{color:"#E24B4A",fontSize:"13px",marginTop:"10px"}}>{error}</p>}
-            <div style={{display:"flex",gap:"10px",marginTop:"28px"}}>
-              <button onClick={() => setStep(0)} style={{flex:1,padding:"13px",borderRadius:"10px",fontSize:"14px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",background:"transparent",border:"1.5px solid #F0EBE3",color:"#6B6B80",transition:"all 0.2s"}}>← Zurück</button>
-              <button className="next-btn" onClick={() => { if(!guestName){setError("Bitte Namen eingeben.");return;} setError("");setStep(2); }} style={{flex:2,padding:"13px",background:"#FF5C35",color:"#fff",border:"none",borderRadius:"10px",fontSize:"15px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",transition:"all 0.2s"}}>Weiter →</button>
+              <Field label="Sonderwünsche" htmlFor="bk-notes">
+                <textarea id="bk-notes" className="inp" placeholder="Allergien, Anlass, Sitzplatzwunsch" value={notes} onChange={e => setNotes(e.target.value)} />
+              </Field>
+              {error && <div className="note error" role="alert">{error}</div>}
+              <div className="form-actions" style={{ justifyContent: "space-between" }}>
+                <Btn variant="ghost" size="lg" onClick={() => setStep(0)}>Zurück</Btn>
+                <Btn variant="primary" size="lg" onClick={() => { if(!guestName){setError("Bitte Namen eingeben.");return;} setError("");setStep(2); }}>Weiter</Btn>
+              </div>
             </div>
           </div>
         )}
 
         {step === 2 && (
           <div>
-            <h2 style={{fontFamily:"Georgia,serif",fontSize:"26px",fontWeight:700,color:"#1A1A2E",letterSpacing:"-0.5px",marginBottom:"6px"}}>Alles korrekt?</h2>
-            <p style={{fontSize:"14px",color:"#6B6B80",marginBottom:"28px",fontWeight:300}}>Überprüfe deine Angaben und bestätige die Reservierung.</p>
-            <div style={{background:"#fff",border:"1.5px solid #F0EBE3",borderRadius:"14px",padding:"20px",marginBottom:"24px"}}>
-              {[
-                {l:"Restaurant", v:restaurant?.name||""},
-                {l:"Datum", v:new Date(date).toLocaleDateString("de-AT",{weekday:"long",day:"numeric",month:"long",year:"numeric"})},
-                {l:"Uhrzeit", v:`${time} Uhr`},
-                {l:"Personen", v:`${partySize} ${parseInt(partySize)===1?"Person":"Personen"}`},
-                {l:"Name", v:guestName},
-                ...(guestPhone ? [{l:"Telefon", v:guestPhone}] : []),
-                ...(guestEmail ? [{l:"E-Mail", v:guestEmail}] : []),
-                ...(restaurant?.allow_pets ? [{l:"Haustier", v:hasPet ? "Ja" : "Nein"}] : []),
-                ...(notes ? [{l:"Notizen", v:notes}] : []),
-              ].map((r,i,arr) => (
-                <div key={i} style={{display:"flex",justifyContent:"space-between",padding:"8px 0",borderBottom:i<arr.length-1?"1px solid #F0EBE3":"none",fontSize:"14px",gap:"16px"}}>
-                  <span style={{color:"#6B6B80",flexShrink:0}}>{r.l}</span>
-                  <span style={{fontWeight:500,color:"#1A1A2E",textAlign:"right"}}>{r.v}</span>
-                </div>
-              ))}
+            <div className="app-head">
+              <h2 className="app-title">Alles richtig?</h2>
+              <p className="app-sub">Prüfe deine Angaben und bestätige die Reservierung.</p>
             </div>
-            {parseInt(partySize) >= (restaurant?.large_group_threshold || 15) && (
-              <div style={{background:"rgba(252,211,77,.15)",border:"1px solid rgba(252,211,77,.3)",borderRadius:"10px",padding:"12px 16px",fontSize:"13px",color:"#D97706",marginBottom:"16px",lineHeight:1.6}}>
-                ℹ Großgruppen-Anfrage — das Team meldet sich persönlich bei dir zur Bestätigung.
-              </div>
+            <div className="kv" style={{ marginBottom: 18 }}>
+              <div>Restaurant</div><div>{restaurant?.name||""}</div>
+              <div>Datum</div><div>{fmtLong(date, true)}</div>
+              <div>Uhrzeit</div><div className="num">{time} Uhr</div>
+              <div>Personen</div><div className="num">{partySize} {parseInt(partySize)===1?"Person":"Personen"}</div>
+              <div>Name</div><div>{guestName}</div>
+              {guestPhone && <><div>Telefon</div><div className="num">{guestPhone}</div></>}
+              {guestEmail && <><div>E-Mail</div><div>{guestEmail}</div></>}
+              {restaurant?.allow_pets && <><div>Haustier</div><div>{hasPet ? "Ja" : "Nein"}</div></>}
+              {notes && <><div>Wünsche</div><div>{notes}</div></>}
+            </div>
+            {large && (
+              <div className="note attention" style={{ marginBottom: 14 }}>Großgruppen-Anfrage: Das Team meldet sich persönlich zur Bestätigung.</div>
             )}
-            {error && <div style={{background:"#FEE8E8",border:"1px solid rgba(226,75,74,0.2)",borderRadius:"8px",padding:"10px 14px",fontSize:"13px",color:"#E24B4A",marginBottom:"16px"}}>{error}</div>}
-            <div style={{display:"flex",gap:"10px"}}>
-              <button onClick={() => setStep(1)} style={{flex:1,padding:"13px",borderRadius:"10px",fontSize:"14px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",background:"transparent",border:"1.5px solid #F0EBE3",color:"#6B6B80"}}>← Zurück</button>
-              <button className="next-btn" onClick={handleSubmit} disabled={submitting} style={{flex:2,padding:"13px",background:"#FF5C35",color:"#fff",border:"none",borderRadius:"10px",fontSize:"15px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",opacity:submitting?0.7:1,transition:"all 0.2s"}}>
-                {submitting ? "Wird gesendet..." : (parseInt(partySize) >= (restaurant?.large_group_threshold || 15) ? "Anfrage senden →" : "Reservierung bestätigen →")}
-              </button>
+            {error && <div className="note error" role="alert" style={{ marginBottom: 14 }}>{error}</div>}
+            <div className="form-actions" style={{ justifyContent: "space-between" }}>
+              <Btn variant="ghost" size="lg" onClick={() => setStep(1)}>Zurück</Btn>
+              <Btn variant="primary" size="lg" onClick={handleSubmit} busy={submitting} busyLabel="Wird gesendet">
+                {large ? "Anfrage senden" : "Reservierung bestätigen"}
+              </Btn>
             </div>
           </div>
         )}
       </div>
-    </div>
+    </AppShell>
   );
 }

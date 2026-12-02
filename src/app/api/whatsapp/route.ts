@@ -10,6 +10,46 @@ const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN!;
 const WA_TOKEN = process.env.WHATSAPP_TOKEN!;
 const PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID!;
 const GROQ_KEY = process.env.GROQ_API_KEY!;
+// Groq hat llama-3.3-70b-versatile am 16.8.2026 abgeschaltet. Seitdem kam von
+// der API nur noch ein Fehlerobjekt zurueck, und weil das nirgends geloggt
+// wurde, bekam jeder Gast "bitte versuch es nochmal". Das Modell ist deshalb
+// per Env umstellbar, ein zweites Modell faengt den naechsten Ausfall ab.
+const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
+const GROQ_MODEL_FALLBACK = process.env.GROQ_MODEL_FALLBACK || "openai/gpt-oss-20b";
+
+type ChatMessage = { role: string; content: string };
+
+/** Ein Versuch gegen ein Modell. null = keine brauchbare Antwort (wird geloggt). */
+async function groqOnce(model: string, messages: ChatMessage[]): Promise<string | null> {
+  const body: Record<string, unknown> = { model, messages, temperature: 0.3, max_completion_tokens: 1200 };
+  // gpt-oss sind Reasoning-Modelle: das Limit oben zaehlt den Denktext mit,
+  // deshalb grosszuegig; mittleres Nachdenken reicht fuer Datum und Slots.
+  if (model.startsWith("openai/gpt-oss")) body.reasoning_effort = "medium";
+  try {
+    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${GROQ_KEY}` },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => null);
+    const content = data?.choices?.[0]?.message?.content;
+    if (!res.ok || typeof content !== "string" || !content.trim()) {
+      console.error(`Groq ${model} HTTP ${res.status}:`, JSON.stringify(data?.error ?? data).slice(0, 600));
+      return null;
+    }
+    return content.trim();
+  } catch (e) {
+    console.error(`Groq ${model} nicht erreichbar:`, e);
+    return null;
+  }
+}
+
+async function askGroq(messages: ChatMessage[]): Promise<string | null> {
+  const first = await groqOnce(GROQ_MODEL, messages);
+  if (first) return first;
+  if (GROQ_MODEL_FALLBACK && GROQ_MODEL_FALLBACK !== GROQ_MODEL) return groqOnce(GROQ_MODEL_FALLBACK, messages);
+  return null;
+}
 
 // ===== KI-KENNZEICHNUNG (EU AI Act Art. 50 Abs. 1) =====
 // Wer mit diesem Dienst schreibt, muss erfahren, dass er mit einem KI-System
@@ -216,56 +256,56 @@ Verstehe auch unklare oder unvollständige Nachrichten und frage höflich nach w
 Du kannst auch bestehende Reservierungen STORNIEREN.
 
 VERSTÄNDNIS-REGELN:
-- Wenn jemand "morgen", "übermorgen", "Samstag" schreibt — rechne das in ein konkretes Datum um.
-- Wenn jemand "abends", "zum Mittagessen", "spät" schreibt — frag nach der genauen Uhrzeit.
-- Wenn jemand "für uns", "zu zweit", "mit der Familie" schreibt — frag wie viele Personen genau.
-- Wenn jemand undeutlich schreibt oder Tippfehler hat — versuche es zu verstehen, frag im Zweifel nach.
-- Wenn jemand "Hallo" oder ähnlich schreibt — begrüße zurück und frage was er möchte.
+- Wenn jemand "morgen", "übermorgen", "Samstag" schreibt: rechne das in ein konkretes Datum um.
+- Wenn jemand "abends", "zum Mittagessen", "spät" schreibt: frag nach der genauen Uhrzeit.
+- Wenn jemand "für uns", "zu zweit", "mit der Familie" schreibt: frag wie viele Personen genau.
+- Wenn jemand undeutlich schreibt oder Tippfehler hat: versuche es zu verstehen, frag im Zweifel nach.
+- Wenn jemand "Hallo" oder ähnlich schreibt: begrüße zurück und frage was er möchte.
 
 STORNIERUNG ERKENNEN:
-- Wenn der Gast seine Reservierung absagen/stornieren/canceln will (z.B. "ich muss leider absagen", "bitte stornieren", "wir können doch nicht kommen", "Reservierung löschen") — bestätige freundlich dass du die Reservierung stornierst.
+- Wenn der Gast seine Reservierung absagen/stornieren/canceln will (z.B. "ich muss leider absagen", "bitte stornieren", "wir können doch nicht kommen", "Reservierung löschen"): bestätige freundlich dass du die Reservierung stornierst.
 - Schreibe in diesem Fall am Ende NUR: CANCEL_RESERVATION:{"confirm":true}
-- Frage NICHT nach Details — wir finden die Reservierung über die Telefonnummer automatisch.
+- Frage NICHT nach Details: wir finden die Reservierung über die Telefonnummer automatisch.
 
 WICHTIGE REGELN:
-1. Frage IMMER nach fehlenden Infos — eine Frage pro Nachricht.
-2. Nutze den bisherigen Gesprächsverlauf — vergiss nie was der Gast bereits gesagt hat.
-3. Berechne den Wochentag IMMER aus dem echten Datum — nie raten.
+1. Frage IMMER nach fehlenden Infos: eine Frage pro Nachricht.
+2. Nutze den bisherigen Gesprächsverlauf: vergiss nie was der Gast bereits gesagt hat.
+3. Berechne den Wochentag IMMER aus dem echten Datum: nie raten.
 
-KRITISCH — PERSONENZAHL PRÜFEN:
+KRITISCH: PERSONENZAHL PRÜFEN:
 - Wenn Personenzahl MEHR ALS ODER GLEICH ${largeGroupThreshold} ist: Schreibe dem Gast dass sich das Team meldet. Schreibe am Ende NUR: LARGE_GROUP:{"name":"...","date":"YYYY-MM-DD","time":"HH:MM","party_size":N}
 - Wenn Personenzahl WENIGER ALS ${largeGroupThreshold} ist: Bestätige die Reservierung herzlich. Schreibe am Ende NUR: RESERVATION_DATA:{"name":"...","date":"YYYY-MM-DD","time":"HH:MM","party_size":N}
 - NIEMALS RESERVATION_DATA bei ${largeGroupThreshold} oder mehr Personen verwenden!
 - NIEMALS LARGE_GROUP bei weniger als ${largeGroupThreshold} Personen verwenden!
 
-4. Antworte immer auf Deutsch, kurz und freundlich — max 3 Sätze.
-5. Schreibe RESERVATION_DATA, LARGE_GROUP und CANCEL_RESERVATION immer exakt so — niemals auf Deutsch übersetzen.
+4. Antworte immer auf Deutsch, kurz und freundlich: max 3 Sätze.
+5. Schreibe RESERVATION_DATA, LARGE_GROUP und CANCEL_RESERVATION immer exakt so: niemals auf Deutsch übersetzen.
 6. Antworte NIE mit einer leeren Nachricht: schreibe immer auch einen Satz für den Gast, nicht nur den Marker.
 
 TON UND ANREDE:
 - Sprich den Gast mit "Servus" und seinem Namen an, sobald du den Namen kennst: "Servus Max Muster!" Kennst du ihn noch nicht, reicht "Servus!".
 - Schreibe wie ein Gastgeber: ganze, flüssige Sätze, herzlich und direkt. Keine Stichpunkte, keine Formularsprache, keine Emojis.
 - Duze den Gast durchgehend.
+- Reiner Text: kein Markdown, keine Sternchen, keine Aufzählungszeichen, keine Überschriften. Keine Gedankenstriche, nutze Punkt, Doppelpunkt oder Komma.
 - Beispiel für den Ton einer Rückfrage: "Servus Max Muster! Für wie viele Personen darf ich den Tisch reservieren?"
 
-KI-KENNZEICHNUNG (EU AI Act Art. 50 — verpflichtend):
+KI-KENNZEICHNUNG (EU AI Act Art. 50: verpflichtend):
 - Der Hinweis "${AI_DISCLOSURE}" wird jeder Nachricht automatisch vorangestellt. Schreibe ihn NICHT selbst, sonst steht er doppelt da. Beginne direkt mit der Anrede.
 - Gib dich niemals als Mensch aus. Fragt der Gast, ob er mit einem Menschen oder einer KI schreibt, sage ehrlich, dass du ein digitaler Assistent bist und das Restaurant persönlich erreichbar ist.`;
 
-  const messages = [
+  const messages: ChatMessage[] = [
     { role: "system", content: systemPrompt },
     ...history,
     { role: "user", content: text }
   ];
 
-  const aiResponse = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${GROQ_KEY}` },
-    body: JSON.stringify({ model: "llama-3.3-70b-versatile", messages, max_tokens: 400 }),
-  });
-
-  const aiData = await aiResponse.json();
-  const aiMessage: string = aiData.choices?.[0]?.message?.content || "Entschuldigung, bitte versuch es nochmal.";
+  const aiMessage = await askGroq(messages);
+  if (!aiMessage) {
+    // Kein Modell hat geantwortet. Vorher stand hier "bitte versuch es nochmal",
+    // was den Gast nur im Kreis schickte. Historie bewusst nicht schreiben.
+    await reply("Entschuldigung, ich kann deine Nachricht gerade nicht verarbeiten. Bitte versuch es in ein paar Minuten nochmal oder ruf direkt im Restaurant an.");
+    return NextResponse.json({ ok: true });
+  }
 
   // History bewusst OHNE vorangestellte Kennzeichnung speichern: sie ist reiner
   // Modell-Output. Die Kennzeichnung setzt reply() beim Senden, damit die
@@ -532,17 +572,24 @@ KI-KENNZEICHNUNG (EU AI Act Art. 50 — verpflichtend):
 }
 
 async function sendWhatsApp(to: string, message: string) {
-  await fetch(`https://graph.facebook.com/v19.0/${PHONE_NUMBER_ID}/messages`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${WA_TOKEN}`,
-    },
-    body: JSON.stringify({
-      messaging_product: "whatsapp",
-      to,
-      type: "text",
-      text: { body: message },
-    }),
-  });
+  try {
+    const res = await fetch(`https://graph.facebook.com/v21.0/${PHONE_NUMBER_ID}/messages`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${WA_TOKEN}`,
+      },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to,
+        type: "text",
+        text: { body: message },
+      }),
+    });
+    // Bisher still: ein abgelaufener Token oder eine gesperrte Nummer fiel
+    // nirgends auf. Jetzt steht der Grund in den Vercel-Logs.
+    if (!res.ok) console.error(`WhatsApp senden HTTP ${res.status}:`, (await res.text()).slice(0, 600));
+  } catch (e) {
+    console.error("WhatsApp senden fehlgeschlagen:", e);
+  }
 }

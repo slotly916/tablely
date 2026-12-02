@@ -1,6 +1,11 @@
 import type { Metadata, Viewport } from "next";
 import { Playfair_Display } from "next/font/google";
 import "./globals.css";
+// Dashboard-Klassen (alle unter .db gescopt) und die Styles der oeffentlichen
+// Unterseiten (Praefix s-) gelten ueberall: Login, Onboarding, Buchungsseite
+// und die Kontakt-Sektion der Landing brauchen sie.
+import "./(dashboard)/dashboard/dashboard.css";
+import "./site.css";
 import CookieConsent from "@/components/CookieConsent";
 import {
   SITE_LANG,

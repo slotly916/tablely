@@ -1,7 +1,12 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { openCookieSettings } from "@/components/CookieConsent";
+import { openCookieSettings, hasCookieDecision, COOKIE_DECIDED_EVENT } from "@/components/CookieConsent";
+import StickyCta from "@/components/StickyCta";
+import ContactSection from "@/components/ContactSection";
+import PhoneStage, { useStageMode, type StageMode } from "@/components/PhoneStage";
+import { motion, ScrollTrigger, refreshScroll, MOTION_OK, MOTION_REDUCED } from "@/lib/motion";
+import { stage, textState } from "@/lib/phoneStage";
 
 /* ============ HOOKS ============ */
 
@@ -21,24 +26,54 @@ function useInView(threshold = 0.3) {
   return { ref, inView };
 }
 
-// Scroll-Position, auf einen Frame gedrosselt. Ohne rAF-Drosselung feuert das
-// setState bei jedem Scroll-Event und rendert die gesamte Seite neu.
-function useScrollY() {
-  const [y, setY] = useState(0);
+// Nav-Zustand: ein Boolean, das nur beim Ueberschreiten der Schwelle wechselt.
+// Vorher lag die rohe Scrollposition im State und hat bei jedem Frame die
+// gesamte Seite neu gerendert; seit GSAP die Scroll-Effekte faehrt, braucht
+// React den Wert gar nicht mehr.
+function useNavScrolled(threshold = 8) {
+  const [scrolled, setScrolled] = useState(false);
   useEffect(() => {
-    let raf = 0;
-    const onScroll = () => {
-      if (raf) return;
-      raf = requestAnimationFrame(() => { raf = 0; setY(window.scrollY); });
+    let cur = false;
+    const sync = () => {
+      const next = window.scrollY > threshold;
+      if (next !== cur) { cur = next; setScrolled(next); }
     };
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      window.removeEventListener("scroll", onScroll);
-      if (raf) cancelAnimationFrame(raf);
-    };
+    sync();
+    window.addEventListener("scroll", sync, { passive: true });
+    return () => window.removeEventListener("scroll", sync);
+  }, [threshold]);
+  return scrolled;
+}
+
+/* Sticky-CTA: sichtbar zwischen Hero-Ende und finalem CTA-Block, und erst,
+   nachdem der Cookie-Banner beantwortet ist (beide liegen am unteren Rand).
+   onToggle feuert auch beim ersten Refresh, wer per Back-Navigation mitten
+   auf der Seite landet, bekommt also sofort den richtigen Zustand. */
+function useStickyCta() {
+  const [pastHero, setPastHero] = useState(false);
+  const [atEnd, setAtEnd] = useState(false);
+  const [decided, setDecided] = useState(false);
+  useEffect(() => {
+    setDecided(hasCookieDecision());
+    const on = () => setDecided(true);
+    window.addEventListener(COOKIE_DECIDED_EVENT, on);
+    return () => window.removeEventListener(COOKIE_DECIDED_EVENT, on);
   }, []);
-  return y;
+  useEffect(() => {
+    const gsap = motion();
+    const ctx = gsap.context(() => {
+      ScrollTrigger.create({
+        trigger: "[data-hero]", start: "bottom top+=120", end: "max",
+        onToggle: (self) => setPastHero(self.isActive),
+      });
+      ScrollTrigger.create({
+        trigger: "#cta", start: "top 80%", end: "max",
+        onToggle: (self) => setAtEnd(self.isActive),
+      });
+    });
+    return () => ctx.revert();
+  }, []);
+  return pastHero && !atEnd && decided;
 }
 
 // Respektiert die System-Einstellung "Bewegung reduzieren". Bewegung wird dann
@@ -159,101 +194,393 @@ function Countdown({ deadline, compact = false }: { deadline: string; compact?: 
   );
 }
 
-/* ============ APPLE-STYLE REVEAL (Blur + Scale + Rise) ============ */
 
-function Reveal({ children, delay = 0, y = 28 }: { children: React.ReactNode; delay?: number; y?: number }) {
-  const { ref, inView } = useInView(0.15);
-  const reduced = useReducedMotion();
-  // will-change nur solange Bewegung ansteht. Dauerhaft gesetzt zwingt es den
-  // Browser, fuer jeden Block eine eigene Compositor-Ebene offenzuhalten.
-  const [settled, setSettled] = useState(false);
+
+/* ============ SCROLL-HELFER (GSAP / ScrollTrigger) ============ */
+
+/* Einblenden beim Eintritt in den Viewport: Deckkraft + Aufwaertsbewegung,
+   Kurve = --ease (CustomEase "site"), einmalig. Mit stagger bleibt der Wrapper
+   sichtbar und die Kinder mit data-rv kommen nacheinander (70 ms Versatz).
+   Ausgangszustand steckt im CSS (.rv / .rv-s [data-rv]), <noscript> hebt ihn
+   ohne JavaScript auf. Bewegung reduziert: reine Deckkraft. */
+function Reveal({ children, delay = 0, y = 32, stagger = false, className, style, start = "top 88%" }: { children: React.ReactNode; delay?: number; y?: number; stagger?: boolean; className?: string; style?: React.CSSProperties; start?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!inView) return;
-    const t = setTimeout(() => setSettled(true), 900 + delay + 50);
-    return () => clearTimeout(t);
-  }, [inView, delay]);
-
-  if (reduced) {
-    return (
-      <div ref={ref} style={{
-        opacity: inView ? 1 : 0,
-        transition: `opacity .3s ease ${delay}ms`,
-      }}>
-        {children}
-      </div>
-    );
-  }
-
-  return (
-    <div ref={ref} style={{
-      opacity: inView ? 1 : 0,
-      transform: inView ? "translateY(0) scale(1)" : `translateY(${y}px) scale(.985)`,
-      filter: inView ? "blur(0px)" : "blur(8px)",
-      transition: `opacity .9s cubic-bezier(.16,1,.3,1) ${delay}ms, transform .9s cubic-bezier(.16,1,.3,1) ${delay}ms, filter .9s cubic-bezier(.16,1,.3,1) ${delay}ms`,
-      willChange: settled ? "auto" : "opacity, transform, filter",
-    }}>
-      {children}
-    </div>
-  );
+    const el = ref.current;
+    if (!el) return;
+    const gsap = motion();
+    const ctx = gsap.context(() => {
+      const targets: Element[] = stagger ? Array.from(el.querySelectorAll("[data-rv]")) : [el];
+      if (!targets.length) return;
+      const scrollTrigger = { trigger: el, start, once: true };
+      const mm = gsap.matchMedia();
+      mm.add(MOTION_OK, () => {
+        gsap.fromTo(targets, { opacity: 0, y }, {
+          opacity: 1, y: 0, duration: 0.95, delay: delay / 1000,
+          stagger: stagger ? 0.07 : 0, scrollTrigger, clearProps: "transform",
+        });
+      });
+      mm.add(MOTION_REDUCED, () => {
+        gsap.fromTo(targets, { opacity: 0 }, { opacity: 1, duration: 0.3, ease: "none", stagger: stagger ? 0.05 : 0, scrollTrigger });
+      });
+    }, el);
+    return () => ctx.revert();
+  }, [delay, y, stagger, start]);
+  return <div ref={ref} className={`${stagger ? "rv-s" : "rv"}${className ? " " + className : ""}`} style={style}>{children}</div>;
 }
 
-/* ============ HERO-AUFTRITT ============ */
+/* Bild-Bewegung: x = seitliches Hereinkommen (einmalig), py = Parallaxe (scrub).
+   Liegt auf dem Rahmen, nicht auf dem Bild: nichts wird beschnitten. */
+function Drift({ children, x = 0, py = 0, style, className }: { children: React.ReactNode; x?: number; py?: number; style?: React.CSSProperties; className?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const gsap = motion();
+    const ctx = gsap.context(() => {
+      gsap.matchMedia().add(MOTION_OK, () => {
+        if (x) gsap.fromTo(el, { x }, { x: 0, duration: 1.1, scrollTrigger: { trigger: el, start: "top 90%", once: true } });
+        if (py) gsap.fromTo(el, { y: -py }, { y: py, ease: "none", scrollTrigger: { trigger: el, start: "top bottom", end: "bottom top", scrub: true } });
+      });
+    }, el);
+    return () => ctx.revert();
+  }, [x, py]);
+  return <div ref={ref} className={className} style={style}>{children}</div>;
+}
 
-/* Die drei Headline-Zeilen kommen aus EINER Quelle, damit der sichtbare Text
-   und das aria-label der H1 nicht auseinanderlaufen koennen. Zeile 1+2 stehen
-   im dunklen Block, Zeile 3 im hellen — die Naht liegt dazwischen. */
-const HERO_LINES = ["Kein Anruf.", "Kein Buch.", "Kein Chaos."] as const;
+/* Screenshot, der beim Hereinscrollen aus einer leichten 3D-Kippung in die
+   Ebene faellt (rotationX 16 Grad -> 0, scrub). */
+function Tilt({ children, className, style }: { children: React.ReactNode; className?: string; style?: React.CSSProperties }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const gsap = motion();
+    const ctx = gsap.context(() => {
+      gsap.matchMedia().add(MOTION_OK, () => {
+        gsap.fromTo(el,
+          { rotationX: 16, y: 56, scale: 0.955, transformPerspective: 1600, transformOrigin: "50% 0%" },
+          { rotationX: 0, y: 0, scale: 1, ease: "none", scrollTrigger: { trigger: el, start: "top 95%", end: "top 32%", scrub: true } });
+      });
+    }, el);
+    return () => ctx.revert();
+  }, []);
+  return <div ref={ref} className={className} style={style}>{children}</div>;
+}
 
-const heroLine: React.CSSProperties = {
-  display: "block",
-  fontFamily: "var(--font-playfair),serif",
-  fontSize: "var(--h1)",
-  fontWeight: 700,
-  lineHeight: 0.98,
-  letterSpacing: "-0.04em",
-  whiteSpace: "nowrap",
-  color: "#FFFFFF",
+/* ============ HERO: gepinnte Buehne mit drei iPhones ============ */
+
+const STEPS = [
+  {
+    pill:"WhatsApp KI", dot:"var(--whatsapp)", color:"#1A9D52", bg:"rgba(37,211,102,.1)",
+    h:<>Der Gast schreibt,<br/>wie er redet.</>,
+    p:"Datum, Uhrzeit, Personen: die KI fragt nach, was fehlt, und bestätigt in Sekunden. Um Mitternacht genauso wie um sechs.",
+    img:"/mockups/whatsapp.webp", iw:458, ih:928,
+    alt:"WhatsApp-Chat auf dem iPhone: der Gast fragt nach einem Tisch, der Butlery-Assistent bestätigt die Reservierung",
+  },
+  {
+    pill:"Online Buchung", dot:"var(--dark)", color:"var(--dark)", bg:"var(--dark-a06)",
+    h:<>Dein Link für<br/>Instagram und Google.</>,
+    p:"Datum, Uhrzeit, Personenzahl, fertig. Nach 30 Sekunden steht die Reservierung bei dir im Dashboard, auch um drei Uhr früh.",
+    img:"/mockups/booking.webp", iw:502, ih:1010,
+    alt:"Buchungsseite von Butlery auf dem iPhone: Kalender und Auswahl der Personenzahl",
+  },
+  {
+    pill:"KI Telefon · bald", dot:"var(--orange)", color:"var(--orange)", bg:"var(--orange-a10)",
+    h:<>Es läutet.<br/>Die KI hebt ab.</>,
+    p:"Mitten im Service nimmt sie Tag, Uhrzeit und Personen auf und trägt den Tisch ein. Diese Funktion ist gerade in Arbeit.",
+    img:"/mockups/tel.webp", iw:458, ih:928,
+    alt:"Eingehender Anruf auf dem iPhone, den der Telefonassistent von Butlery entgegennimmt. Funktion in Entwicklung",
+  },
+];
+
+type HeroProps = {
+  mode: StageMode;
+  badge: string;
+  heroCta: string;
+  onRegister: () => void;
+  flash: React.ReactNode;
 };
 
-/* Der Hero benutzt bewusst NICHT <Reveal>: dessen filter:blur(8px) weicht genau
-   die Kante auf, die hier die Aussage traegt, und bei 92px Playfair sieht ein
-   Blur-Uebergang nach Rendering-Fehler aus. Darum ein eigener Wrapper ohne
-   IntersectionObserver — der Hero ist beim Laden ohnehin sichtbar. */
-function useHeroStart() {
-  const reduced = useReducedMotion();
-  const [started, setStarted] = useState(false);
+/* Mit 3D-Buehne: die Sektion wird 3,4 Viewport-Hoehen festgehalten. Die
+   ersten 20 % sind das Intro (Headline, CTAs, drei Geraete unten), danach drei
+   Schritte: das aktive Geraet kommt nach rechts in die Mitte, links der Text
+   dazu, die Leiste fuellt sich. Danach faehrt alles eine Viewport-Hoehe lang
+   mit hinaus (stage.exit). Ohne 3D (Mobil, Tablet, reduzierte Bewegung, kein
+   WebGL): kein Pin, drei gefaecherte Mockup-Bilder, Schritte als Liste. */
+function Hero({ mode, badge, heroCta, onRegister, flash }: HeroProps) {
+  const ref = useRef<HTMLElement>(null);
   useEffect(() => {
-    // Wer per Back-Navigation mitten auf der Seite landet, hat den Auftritt
-    // schon verpasst — dann sofort Endzustand statt nachtraeglich einblenden.
-    if (reduced || window.scrollY > 40) { setStarted(true); return; }
-    let done = false;
-    const go = () => { if (!done) { done = true; setStarted(true); } };
-    // Der Timeout ist die Absicherung: ein fehlgeschlagener Font-Load darf den
-    // Hero nicht dauerhaft auf opacity 0 stehen lassen.
-    const t = setTimeout(go, 400);
-    const fonts = (document as Document & { fonts?: { ready: Promise<unknown> } }).fonts;
-    if (fonts?.ready) fonts.ready.then(go).catch(go); else go();
-    return () => clearTimeout(t);
-  }, [reduced]);
-  return { started, reduced };
+    const el = ref.current;
+    if (!el) return;
+    const gsap = motion();
+    const cleanups: (() => void)[] = [];
+    const ctx = gsap.context(() => {
+      const items = gsap.utils.toArray<HTMLElement>(".hero-in > *", el);
+      const mm = gsap.matchMedia();
+      mm.add(MOTION_OK, () => {
+        gsap.fromTo(items, { opacity: 0, y: 26 }, { opacity: 1, y: 0, duration: 1, stagger: 0.08, delay: 0.15, clearProps: "transform" });
+      });
+      mm.add(MOTION_REDUCED, () => { gsap.set(items, { opacity: 1 }); });
+
+      if (mode !== "3d") { stage.hero = 0; stage.heroS = 0; stage.exit = 0; return; }
+      const steps = gsap.utils.toArray<HTMLElement>(".hero-step", el);
+      const fills = gsap.utils.toArray<HTMLElement>(".hero-rail b", el);
+      const rail = el.querySelector<HTMLElement>(".hero-rail");
+      const intro = el.querySelector<HTMLElement>(".hero-intro");
+
+      // Alles am Hero haengt an EINEM geglaetteten Fortschritt. ScrollTrigger
+      // schreibt den rohen Wert (stage.hero), der Ticker zieht stage.heroS mit
+      // kurzer Zeitkonstante nach (etwa 60 ms, nimmt nur die Stufen der
+      // Mausrad-Ereignisse weg) und setzt daraus Intro, Schritt-Texte und
+      // Leiste als reine Funktion des Fortschritts (textState). Die 3D-Buehne
+      // liest denselben Wert pro Frame. Vorher liefen hier zeitbasierte Tweens
+      // (autoAlpha 0,55 s) und die Geraete wurden pro Komponente gedaempft:
+      // bei jedem Schrittwechsel sprang das Ziel, und die Bewegung fuehlte
+      // sich losgeloest vom Scrollen an. Jetzt ist vor und zurueck identisch,
+      // und die Geschwindigkeit folgt der Hand.
+      const setAlpha = (node: HTMLElement, o: number, y: number) => {
+        node.style.opacity = o.toFixed(3);
+        node.style.transform = Math.abs(y) > 0.01 ? `translate3d(0,${y.toFixed(2)}px,0)` : "";
+        // Unsichtbare Bloecke duerfen keine Klicks fangen (CTAs im Intro).
+        node.style.visibility = o < 0.01 ? "hidden" : "visible";
+      };
+      let started = false;
+      let applied = -1;
+      const tick = (_t: number, dtMs: number) => {
+        const dt = Math.min(dtMs, 50) / 1000;
+        if (!started) {
+          // Erster Frame: ohne Anlauf auf den aktuellen Stand (Reload mitten
+          // in der Seite soll nicht von oben "nachfahren").
+          stage.heroS = stage.hero; stage.mouseXS = stage.mouseX; stage.mouseYS = stage.mouseY; started = true;
+        }
+        stage.heroS += (stage.hero - stage.heroS) * (1 - Math.exp(-16 * dt));
+        if (Math.abs(stage.hero - stage.heroS) < 0.0002) stage.heroS = stage.hero;
+        const m = 1 - Math.exp(-5 * dt);
+        stage.mouseXS += (stage.mouseX - stage.mouseXS) * m;
+        stage.mouseYS += (stage.mouseY - stage.mouseYS) * m;
+        if (stage.heroS === applied) return;
+        applied = stage.heroS;
+        const ts = textState(stage.heroS);
+        if (intro) setAlpha(intro, ts.intro, -40 * (1 - ts.intro));
+        steps.forEach((st, i) => setAlpha(st, ts.steps[i], 24 * (1 - ts.stepsIn[i]) - 24 * ts.stepsOut[i]));
+        if (rail) rail.style.opacity = ts.rail.toFixed(3);
+        fills.forEach((f, j) => { f.style.transform = `scaleX(${ts.fills[j].toFixed(4)})`; });
+      };
+      gsap.ticker.add(tick);
+      cleanups.push(() => {
+        gsap.ticker.remove(tick);
+        // Inline-Styles von Hand gesetzt, also auch von Hand zuruecknehmen
+        // (ctx.revert kennt sie nicht); sonst bliebe nach dem Wechsel in den
+        // statischen Modus ein ausgeblendetes Intro stehen.
+        [intro, ...steps].forEach((n) => { if (n) { n.style.opacity = ""; n.style.transform = ""; n.style.visibility = ""; } });
+        if (rail) rail.style.opacity = "";
+        fills.forEach((f) => { f.style.transform = ""; });
+      });
+      // refreshPriority: der Hero-Pin entsteht erst, wenn der 3D-Modus feststeht,
+      // also NACH dem Abend-Pin weiter unten. Beim Refresh muss er trotzdem
+      // zuerst gemessen werden, sonst rechnet der Abend-Pin ohne den
+      // Abstandhalter des Hero und pinnt zu frueh ueber ihm.
+      const pin = ScrollTrigger.create({
+        trigger: el, start: "top top", end: () => "+=" + Math.round(window.innerHeight * 3.4),
+        pin: true, anticipatePin: 1, refreshPriority: 2,
+        onUpdate: (self) => { stage.hero = self.progress; },
+      });
+      stage.hero = pin.progress;
+      // Ausfahrt: haengt am naechsten Element NACH dem Hero (Presse-Zeile).
+      // Ein zweiter Trigger auf dem gepinnten Element selbst bekaeme sein Ende
+      // um die Pin-Distanz verlaengert und liefe ins Leere; fuer Elemente
+      // danach rechnet ScrollTrigger den Abstandhalter automatisch ein.
+      // Als Element, nicht als Selektor-String: gsap.context mit Scope loest
+      // Strings nur INNERHALB des Hero auf, die Presse-Zeile liegt ausserhalb.
+      // Und nicht ueber nextElementSibling: nach dem Pinnen steckt der Hero in
+      // einem Abstandhalter und hat kein Geschwister-Element mehr.
+      const press = document.querySelector<HTMLElement>("[data-press]");
+      if (press) {
+        ScrollTrigger.create({
+          trigger: press, start: "top bottom", end: "top top", refreshPriority: 1,
+          onUpdate: (self) => { stage.exit = self.progress; },
+        });
+      }
+      ScrollTrigger.sort();
+    }, el);
+    return () => { cleanups.forEach((fn) => fn()); ctx.revert(); };
+  }, [mode]);
+
+  const arrow = <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8h9M8.5 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+
+  return (
+    <header ref={ref} data-hero className="hero dark on-dark" data-mode={mode}>
+      <div className="wrap hero-wrap">
+        <div className="hero-intro hero-in">
+          <div className="hero-rename"><RenameMark/></div>
+          <span className="pill pill-orange"><i/>{badge}</span>
+          <h1 className="display h1">Dein Restaurant<br/>auf Autopilot.</h1>
+          <p className="lead hero-lead">
+            WhatsApp, Buchungsseite und bald das Telefon: Butlery nimmt Reservierungen an, trägt sie ein und erinnert deine Gäste. Du hast die Hände frei für das, was vor dir steht.
+          </p>
+          {flash}
+          <div className="hero-ctas">
+            <button className="btn btn-primary btn-lg" onClick={onRegister}>{heroCta}</button>
+            <a href="/demo" className="btn btn-ghost btn-lg link-arrow">Erst selbst ausprobieren {arrow}</a>
+          </div>
+          <p className="small hero-fine">Keine Kreditkarte · Danach <a href="/pricing">129 €/Monat</a> · monatlich kündbar</p>
+        </div>
+
+        {/* Faecher aus drei Mockups: Mobil, Tablet, ohne WebGL und bis die
+            3D-Szene ihren ersten Frame hat. Steht dort, wo die 3D-Geraete
+            erscheinen, damit der Wechsel nicht springt. */}
+        <div className="hero-fan" aria-hidden="true">
+          {STEPS.map((s, i) => <img key={i} src={s.img} width={s.iw} height={s.ih} alt="" decoding="async" loading={i === 1 ? "eager" : "lazy"}/>)}
+        </div>
+
+        <div className="hero-steps">
+          {STEPS.map((s, i) => (
+            <div key={i} className="hero-step" data-i={i}>
+              <span className="pill" style={{background:s.bg,color:s.color}}><i style={{background:s.dot}}/>{s.pill}</span>
+              <h2 className="h3">{s.h}</h2>
+              <p className="body">{s.p}</p>
+            </div>
+          ))}
+          <div className="hero-rail" aria-hidden="true">
+            {STEPS.map((_, i) => <i key={i}><b/></i>)}
+          </div>
+        </div>
+      </div>
+    </header>
+  );
 }
 
-function HeroIn({ children, at, reduced, started }: { children: React.ReactNode; at: number; reduced: boolean; started: boolean }) {
-  // Bewegung reduziert: reine Deckkraft-Staffelung in derselben Lesereihenfolge.
-  // Eine Staffelung von Deckkraft ist keine Bewegung (§14).
-  const delay = reduced ? Math.min(at, 360) : at;
+/* ============ EIN ABEND MIT BUTLERY: horizontal gescrollt ============ */
+
+type Moment = { t: string; h: string; p: string; kind: "wa" | "tel" | "img"; img?: string; w?: number; ih?: number; cover?: boolean; alt?: string };
+
+const EVENING: Moment[] = [
+  { t:"17:32", h:"Ein Gast schreibt auf WhatsApp.", p:"Die KI fragt nach, was fehlt, und bestätigt. Der Tisch steht im Dashboard, bevor im Restaurant jemand davon weiß.", kind:"wa" },
+  { t:"18:05", h:"Es läutet. Niemand läuft hin.", p:"Bald hebt die KI ab, nimmt Tag, Uhrzeit und Personen auf und trägt ein. Diese Funktion ist gerade in Arbeit.", kind:"tel" },
+  { t:"18:40", h:"Zwei Leute stehen vor dir.", p:"Name, Personen, Uhrzeit. Butlery schlägt den passenden freien Tisch vor und sagt dir, bis wann er hält.", kind:"img", img:"/walk-in.png", w:458, ih:507, alt:"Walk-in-Formular mit Tischvorschlag" },
+  { t:"19:10", h:"Die Tischkarte denkt mit.", p:"Wer sitzt wo, wie lange noch, was in zwanzig Minuten frei wird. Die orange Linie ist jetzt.", kind:"img", img:"/tischkarte.png", w:1680, ih:839, cover:true, alt:"Tischkarte mit Zeitachse" },
+  { t:"19:30", h:"Morgen kommt Regen.", p:"Butlery schaut aufs Wetter und schlägt vor, ein paar Innentische freizuhalten. Ob du das machst, entscheidest du.", kind:"img", img:"/wetter.png", w:324, ih:222, alt:"Wetter-Panel im Dashboard" },
+  { t:"22:10", h:"Alles in einer Liste.", p:"Online, WhatsApp, Walk-in: jede Reservierung steht am selben Ort, mit Kanal und Notiz. Und jeder Gast bekommt seine Erinnerung, 24 Stunden und 2 Stunden vorher.", kind:"img", img:"/dashboard.png", w:1697, ih:780, cover:true, alt:"Butlery Dashboard mit Reservierungsliste" },
+];
+
+/* Ab 1024 px pinnt ScrollTrigger die Sektion und schiebt die Spur seitlich,
+   so weit wie sie breiter ist als das Fenster (scrub). Darunter und bei
+   reduzierter Bewegung: senkrecht gestapelt, kein Pin. */
+/* ============================================================================
+   FILM: Vorschaubild mit Play-Knopf. Das Video wird erst beim Klick in den
+   DOM gesetzt, vorher laedt der Browser keine 27 MB. Standbild aus dem
+   Film (public/film-poster.webp, 1600x900), Datei public/Butlery_Loft_Erklaerfilm_16x9.mp4.
+   ========================================================================== */
+const FILM_SRC = "/Butlery_Loft_Erklaerfilm_16x9.mp4";
+const FILM_POSTER = "/film-poster.webp";
+const FILM_LENGTH = "1:54";
+
+function FilmPlayer() {
+  const [playing, setPlaying] = useState(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (!playing) return;
+    // Nach dem Klick darf der Browser mit Ton starten (Nutzergeste).
+    videoRef.current?.play().catch(() => {});
+  }, [playing]);
   return (
-    <div style={{
-      opacity: started ? 1 : 0,
-      transform: reduced ? "none" : `translateY(${started ? 0 : 12}px)`,
-      transition: reduced
-        ? `opacity .26s ease ${delay}ms`
-        : `opacity .62s cubic-bezier(.16,1,.3,1) ${delay}ms, transform .62s cubic-bezier(.16,1,.3,1) ${delay}ms`,
-    }}>
-      {children}
+    <div className="film-frame">
+      {playing ? (
+        <video ref={videoRef} src={FILM_SRC} poster={FILM_POSTER} controls playsInline preload="auto" aria-label="Butlery Erklärfilm">
+          Dein Browser kann dieses Video nicht abspielen. <a href={FILM_SRC}>Film herunterladen</a>
+        </video>
+      ) : (
+        <button type="button" className="film-poster" onClick={() => setPlaying(true)} aria-label={`Film abspielen, ${FILM_LENGTH} Minuten`}>
+          <img src={FILM_POSTER} width={1600} height={900} alt="Standbild aus dem Butlery Erklärfilm: volles Gasthaus, das Telefon klingelt" loading="lazy" decoding="async"/>
+          <span className="film-play" aria-hidden="true">
+            <svg width="30" height="34" viewBox="0 0 30 34" fill="none"><path d="M3 2.5v29l25-14.5z" fill="currentColor"/></svg>
+          </span>
+          <span className="film-meta" aria-hidden="true">{FILM_LENGTH} · mit Ton</span>
+        </button>
+      )}
     </div>
   );
 }
+
+function Evening({ mode }: { mode: StageMode }) {
+  const ref = useRef<HTMLElement>(null);
+  const track = useRef<HTMLDivElement>(null);
+  // Haengt am Modus: wechselt der Hero in den 3D-Modus (Pin), entsteht dieser
+  // Trigger danach neu, in DOM-Reihenfolge nach dem Hero-Pin.
+  useEffect(() => {
+    const sec = ref.current;
+    const tr = track.current;
+    if (!sec || !tr) return;
+    const gsap = motion();
+    const ctx = gsap.context(() => {
+      gsap.matchMedia().add(`(min-width: 1024px) and ${MOTION_OK}`, () => {
+        const dist = () => Math.max(0, tr.scrollWidth - window.innerWidth);
+        gsap.to(tr, {
+          x: () => -dist(), ease: "none",
+          scrollTrigger: { trigger: sec, start: "top top", end: () => "+=" + dist(), pin: true, scrub: 0.5, anticipatePin: 1, invalidateOnRefresh: true, refreshPriority: 1 },
+        });
+      });
+    }, sec);
+    return () => ctx.revert();
+  }, [mode]);
+
+  return (
+    <section ref={ref} id="abend" className="evening">
+      <div className="wrap evening-head">
+        <Reveal>
+          <h2 className="h2">Ein Freitagabend<br/>mit Butlery.</h2>
+          <p className="lead muted">So läuft ein Abend, wenn das Telefon nicht mehr dein Problem ist. Jede Oberfläche hier ist ein Bildschirmfoto aus dem laufenden System.</p>
+        </Reveal>
+      </div>
+      <div ref={track} className="evening-track">
+        {EVENING.map((m, i) => (
+          <article key={i} className="moment">
+            <div className="moment-time">{m.t}</div>
+            <h3 className="h3">{m.h}</h3>
+            <p className="body muted">{m.p}</p>
+            <div className={`moment-visual${m.kind === "wa" ? " moment-dark" : ""}`}>
+              {m.kind === "wa" && (
+                <div className="wa-device">
+                  <div className="wa-head">
+                    <div className="wa-avatar">
+                      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 1.5C5.3 1.5 1.5 5.3 1.5 10c0 1.5.4 2.9 1.1 4.2L1.5 18.5l4.4-1.1C7.1 18.1 8.5 18.5 10 18.5c4.7 0 8.5-3.8 8.5-8.5S14.7 1.5 10 1.5z" fill="white"/></svg>
+                    </div>
+                    <div>
+                      <div style={{fontSize:"13px",fontWeight:600,color:"#E9EDEF"}}>Alpengasthof</div>
+                      <div style={{fontSize:"11px",color:"#8696A0"}}>+43 720 123 456 · Online</div>
+                    </div>
+                  </div>
+                  <WhatsAppChatDemo/>
+                </div>
+              )}
+              {m.kind === "tel" && (
+                <div className="tel-card">
+                  <span className="pill pill-orange"><i/>KI Telefon · bald</span>
+                  <PhoneSteps/>
+                </div>
+              )}
+              {m.kind === "img" && m.img && (
+                <div className={`moment-frame${m.cover ? " moment-cover" : ""}`}>
+                  <img src={m.img} width={m.w} height={m.ih} loading="lazy" decoding="async" alt={m.alt ?? ""}/>
+                </div>
+              )}
+            </div>
+          </article>
+        ))}
+        <div className="moment-end" aria-hidden="true"/>
+      </div>
+    </section>
+  );
+}
+
+/* ============ DASHBOARD MIT ANMERKUNGEN ============ */
+
+const ANNOS = [
+  { x: 11.5, y: 92, side: "right", t: "Die Notiz steht beim Namen.", d: "Zwei Kinderstühle, bevor die Familie vor dir steht." },
+  { x: 64, y: 73, side: "left", t: "Der Kanal steht dabei.", d: "Online, WhatsApp, Walk-in: eine Liste statt vier." },
+  { x: 89, y: 31, side: "left", t: "Wetter im Blick.", d: "Regen in Sicht? Butlery schlägt einen Puffer für Innentische vor." },
+];
 
 /* ============ NAMENSWECHSEL ============ */
 
@@ -339,35 +666,6 @@ function TypingDots({ color = "#8696A0" }: { color?: string }) {
       <span className="t-dot" style={{background:color,animationDelay:"160ms"}}/>
       <span className="t-dot" style={{background:color,animationDelay:"320ms"}}/>
     </span>
-  );
-}
-
-function FeatureChatDemo() {
-  const { ref, inView } = useInView(0.45);
-  const [step, setStep] = useState(0);
-  useEffect(() => {
-    if (!inView) return;
-    const t1 = setTimeout(() => setStep(1), 400);
-    const t2 = setTimeout(() => setStep(2), 1400);
-    const t3 = setTimeout(() => setStep(3), 2800);
-    return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); };
-  }, [inView]);
-  const show = (n: number) => ({
-    opacity: step >= n ? 1 : 0,
-    transform: step >= n ? "translateY(0)" : "translateY(8px)",
-    transition: "opacity .45s ease, transform .45s ease",
-  });
-  return (
-    <div ref={ref} style={{background:"rgba(255,255,255,.04)",borderRadius:"16px",padding:"18px",border:"1px solid rgba(255,255,255,.06)",minHeight:"122px"}}>
-      <div style={{...show(1),fontSize:"12px",padding:"9px 13px",borderRadius:"14px 14px 14px 3px",background:"rgba(255,255,255,.08)",color:"rgba(255,255,255,.85)",maxWidth:"80%",marginBottom:"8px",lineHeight:1.5}}>Hallo! Tisch für 3 am Freitag um 19:30?</div>
-      {step === 2 ? (
-        <div style={{fontSize:"12px",padding:"9px 13px",borderRadius:"14px 14px 3px 14px",background:"#25D366",maxWidth:"62px",marginLeft:"auto",display:"flex",justifyContent:"center"}}>
-          <TypingDots color="rgba(255,255,255,.85)"/>
-        </div>
-      ) : (
-        <div style={{...show(3),fontSize:"12px",padding:"9px 13px",borderRadius:"14px 14px 3px 14px",background:"#25D366",color:"#fff",maxWidth:"80%",marginLeft:"auto",lineHeight:1.5}}>Perfekt! Tisch für 3 am Fr. 20.03. um 19:30 reserviert. Wir freuen uns auf euch!</div>
-      )}
-    </div>
   );
 }
 
@@ -699,13 +997,286 @@ function PilotPopup({ onClose, onRegister, status }: { onClose: () => void; onRe
   );
 }
 
+
+
 /* ============ PAGE ============ */
+
+/* Alle Farben, Schriften, Radien, Schatten und Abstaende kommen als Variablen
+   aus globals.css. Hier stehen nur Layout und Komponentenklassen der Landing. */
+const CSS = `
+*{margin:0;padding:0;box-sizing:border-box;}
+html{scroll-behavior:smooth;}
+body{font-family:var(--font-sans);background:var(--paper);color:var(--dark);overflow-x:hidden;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;}
+::selection{background:var(--orange-a18);}
+img{max-width:100%;}
+a{color:inherit;}
+
+/* ---- Typografie ---- */
+.display{font-family:var(--font-display);font-weight:700;letter-spacing:-0.045em;line-height:.94;}
+.h1{font-size:clamp(50px,7.4vw,120px);}
+.h2{font-family:var(--font-display);font-weight:700;font-size:clamp(36px,5.2vw,72px);line-height:1;letter-spacing:-0.035em;text-wrap:balance;}
+.h2-xl{font-size:clamp(46px,8vw,120px);letter-spacing:-0.045em;line-height:.94;}
+.h3{font-family:var(--font-display);font-weight:700;font-size:clamp(24px,2.7vw,36px);line-height:1.1;letter-spacing:-0.025em;text-wrap:balance;}
+.lead{font-size:clamp(17px,1.35vw,20px);line-height:1.65;}
+.body{font-size:16.5px;line-height:1.72;}
+.small{font-size:13px;line-height:1.65;}
+.muted{color:var(--muted);}
+.on-dark{color:#fff;}
+.on-dark .muted,.on-dark .lead,.on-dark .body,.on-dark .small{color:var(--white-a62);}
+.on-dark strong{color:#fff;}
+strong{color:var(--dark);font-weight:600;}
+.accent{color:var(--orange);}
+
+/* ---- Layout ---- */
+.wrap{max-width:1240px;margin:0 auto;padding:0 clamp(20px,4vw,48px);}
+.sec{padding:clamp(96px,11vw,160px) 0;}
+.dark{background:var(--dark);}
+.alt{background:var(--paper-alt);}
+.orange{background:var(--orange);}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(40px,6vw,96px);align-items:center;}
+.sec-head{max-width:760px;margin-bottom:clamp(40px,5vw,72px);}
+.sec-head .lead{margin-top:20px;max-width:640px;}
+.center{text-align:center;margin-left:auto;margin-right:auto;}
+.center .lead{margin-left:auto;margin-right:auto;}
+
+/* ---- Buttons / Pills ---- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;border-radius:var(--r-pill);font-weight:500;text-decoration:none;cursor:pointer;font-family:inherit;border:1px solid transparent;white-space:nowrap;
+     transition:transform var(--dur-ui) var(--ease),background var(--dur-fast) ease,border-color var(--dur-fast) ease,box-shadow var(--dur-ui) ease,color var(--dur-fast) ease;}
+.btn:active{transform:scale(.98);}
+.btn-lg{padding:17px 34px;font-size:16px;}
+.btn-primary{background:var(--orange);color:#fff;}
+.btn-primary:hover{background:var(--orange-hover);transform:translateY(-1px);box-shadow:var(--shadow-cta);}
+.btn-ghost{background:transparent;color:var(--dark);border-color:var(--border);}
+.btn-ghost:hover{border-color:var(--border-strong);background:var(--paper-alt);}
+.on-dark .btn-ghost{color:#fff;border-color:var(--white-a12);}
+.on-dark .btn-ghost:hover{border-color:var(--white-a45);background:var(--white-a06);}
+.link-arrow{transition:gap var(--dur-ui) var(--ease);}
+.link-arrow:hover{gap:14px;}
+.btn-hover-primary{transition:transform var(--dur-ui) var(--ease),background var(--dur-fast) ease,box-shadow var(--dur-ui) ease;}
+.btn-hover-primary:hover{background:var(--orange-hover)!important;transform:scale(1.02);box-shadow:var(--shadow-cta);}
+.btn-hover-primary:active{transform:scale(.99);}
+.btn-hover-light{transition:transform var(--dur-ui) var(--ease),border-color var(--dur-fast) ease,background var(--dur-fast) ease;}
+.btn-hover-light:hover{border-color:var(--border-strong)!important;background:var(--paper-alt)!important;}
+.btn-hover-light:active{transform:scale(.99);}
+.icon-btn{transition:background var(--dur-fast) ease,transform var(--dur-fast) var(--ease);}
+.icon-btn:hover{background:var(--white-a12)!important;}
+.icon-btn:active{transform:scale(.94);}
+.input-soft{width:100%;padding:13px 16px;border:1px solid var(--border);border-radius:var(--r-sm);font-size:14px;font-family:inherit;background:#fff;color:var(--dark);outline:none;transition:border-color var(--dur-fast) ease,box-shadow var(--dur-fast) ease;}
+.input-soft:focus{border-color:var(--orange);box-shadow:0 0 0 3px var(--orange-a10);}
+.pill{display:inline-flex;align-items:center;gap:8px;border-radius:var(--r-pill);padding:7px 15px;font-size:12.5px;font-weight:600;line-height:1.3;}
+.pill i{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none;}
+.pill-orange{background:var(--orange-a10);color:var(--orange);}
+.on-dark .pill-orange{background:var(--orange-a12);}
+.pill-dark{background:var(--dark);color:#fff;padding:13px 24px 13px 16px;font-size:14px;font-weight:500;gap:12px;}
+
+/* ---- Scroll-Reveal Ausgangszustand ---- */
+.rv{opacity:0;}
+.rv-s [data-rv]{opacity:0;}
+.hero-in > *{opacity:0;}
+
+/* ---- Nav ---- */
+.nav{position:fixed;top:0;left:0;right:0;z-index:100;height:68px;display:flex;align-items:center;border-bottom:1px solid transparent;
+     transition:background var(--dur-enter) ease,border-color var(--dur-enter) ease;}
+.nav > .wrap{display:flex;align-items:center;justify-content:space-between;width:100%;}
+.nav[data-theme="dark"]{--nav-fg:#fff;--nav-muted:var(--white-a62);--nav-btn-bg:#fff;--nav-btn-fg:var(--dark);}
+.nav[data-theme="light"]{--nav-fg:var(--dark);--nav-muted:var(--muted);--nav-btn-bg:var(--dark);--nav-btn-fg:#fff;}
+.nav[data-theme="light"][data-solid="1"]{background:var(--paper);border-color:var(--border);}
+.nav[data-theme="dark"][data-solid="1"]{background:var(--dark);border-color:var(--white-a08);}
+.nav-logo{display:block;line-height:0;}
+.nav-logo img{height:26px;width:auto;display:block;}
+.nav[data-theme="dark"] .logo-dunkel{display:none;}
+.nav[data-theme="light"] .logo-hell{display:none;}
+.nav-right{display:flex;align-items:center;gap:22px;}
+.nav-links{display:flex;gap:28px;align-items:center;}
+.nav-link{color:var(--nav-muted);font-size:14px;font-weight:500;text-decoration:none;transition:color var(--dur-fast) ease;}
+.nav-link:hover{color:var(--nav-fg);}
+.nav-cta{background:var(--nav-btn-bg);color:var(--nav-btn-fg);border:none;padding:10px 20px;border-radius:var(--r-pill);font-size:13.5px;font-weight:500;cursor:pointer;font-family:inherit;
+         transition:background var(--dur-ui) ease,color var(--dur-ui) ease,transform var(--dur-ui) var(--ease);}
+.nav-cta:hover{background:var(--orange);color:#fff;transform:scale(1.03);}
+.nav-cta:active{transform:scale(.99);}
+.nav-mobile-only{display:none;}
+
+/* ---- Hero ---- */
+.hero{position:relative;overflow:hidden;}
+.hero[data-mode="3d"]{height:100vh;}
+.hero-wrap{position:relative;height:100%;}
+.hero-intro{text-align:center;max-width:900px;margin:0 auto;}
+.hero[data-mode="3d"] .hero-intro{position:absolute;left:0;right:0;top:calc(68px + clamp(16px,4vh,44px));margin:0 auto;}
+.hero[data-mode="static"]{padding-top:calc(68px + 40px);}
+.hero-rename{display:flex;justify-content:center;margin-bottom:18px;}
+.hero-intro .h1{color:#fff;margin:18px 0 18px;font-size:clamp(44px,6vw,92px);}
+.hero-lead{max-width:600px;margin:0 auto;font-size:clamp(16px,1.2vw,18px);}
+.hero-ctas{display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;margin-top:24px;}
+.hero-fine{margin-top:12px;color:var(--white-a62);}
+.hero-fine a{color:#fff;text-decoration:underline;text-underline-offset:3px;}
+/* Faecher: steht unten mittig, dort erscheinen auch die 3D-Geraete. */
+.hero-fan{position:relative;display:flex;justify-content:center;align-items:flex-end;gap:0;margin:40px auto 0;max-width:900px;perspective:1600px;transition:opacity var(--dur-reveal) var(--ease);}
+.hero-fan img{width:31%;height:auto;display:block;filter:drop-shadow(0 40px 60px rgba(0,0,0,.55));}
+.hero-fan img:nth-child(1){transform:translateX(12%) translateY(6%) rotateY(26deg) rotateX(8deg) scale(.92);}
+.hero-fan img:nth-child(2){transform:rotateX(10deg);z-index:1;}
+.hero-fan img:nth-child(3){transform:translateX(-12%) translateY(6%) rotateY(-26deg) rotateX(8deg) scale(.92);}
+.hero[data-mode="3d"] .hero-fan{position:absolute;left:0;right:0;bottom:-26%;margin:0 auto;}
+[data-stage="3d"][data-ready="1"] .hero-fan{opacity:0;visibility:hidden;transition:opacity var(--dur-reveal) var(--ease),visibility 0s linear var(--dur-reveal);}
+.hero-steps{position:relative;}
+.hero[data-mode="3d"] .hero-steps{position:absolute;left:0;top:50%;transform:translateY(-50%);width:min(46%,560px);height:360px;}
+.hero[data-mode="3d"] .hero-step{position:absolute;inset:0 0 60px 0;opacity:0;visibility:hidden;will-change:opacity,transform;}
+.hero[data-mode="3d"] .hero-intro{will-change:opacity,transform;}
+.hero[data-mode="3d"] .hero-rail{opacity:0;}
+.hero-step .pill{margin-bottom:18px;}
+.hero-step .h3{margin-bottom:14px;color:#fff;}
+.hero-step .body{max-width:480px;color:var(--white-a62);}
+.hero-rail{display:flex;gap:8px;position:absolute;left:0;bottom:0;}
+.hero-rail i{display:block;height:3px;width:46px;border-radius:2px;background:var(--white-a12);position:relative;overflow:hidden;}
+.hero-rail i b{position:absolute;inset:0;background:var(--orange);transform-origin:left center;transform:scaleX(0);}
+/* Statisch: Schritte als Liste unter dem Faecher */
+.hero[data-mode="static"] .hero-steps{padding:clamp(56px,8vw,96px) 0 clamp(64px,8vw,110px);display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:40px;}
+.hero[data-mode="static"] .hero-rail{display:none;}
+.hero[data-mode="static"] .hero-step{padding-top:24px;border-top:1px solid var(--white-a12);}
+
+/* ---- Presse-Zeile ---- */
+.press{display:flex;align-items:center;gap:22px;flex-wrap:wrap;padding:26px 0;border-bottom:1px solid var(--border);}
+.press span{font-size:12.5px;color:var(--muted);}
+.press a{display:inline-flex;align-items:center;gap:7px;font-size:13.5px;color:var(--dark);font-weight:500;text-decoration:none;}
+.press a:hover{text-decoration:underline;text-underline-offset:3px;}
+
+/* ---- Abend (horizontal) ---- */
+/* ---- Film ---- */
+.film{background:var(--paper);padding:clamp(72px,9vw,128px) 0 clamp(40px,5vw,72px);}
+.film .sec-head{margin-bottom:clamp(32px,4vw,52px);}
+.film-frame{position:relative;max-width:1080px;margin:0 auto;aspect-ratio:16/9;border-radius:var(--r-lg);overflow:hidden;background:var(--dark);box-shadow:var(--shadow-float);}
+.film-poster{display:block;width:100%;height:100%;position:relative;border:0;padding:0;background:none;cursor:pointer;font-family:inherit;}
+.film-poster img{display:block;width:100%;height:100%;object-fit:cover;transition:transform var(--dur-reveal) var(--ease);}
+.film-poster:hover img{transform:scale(1.025);}
+.film-play{position:absolute;left:50%;top:50%;width:96px;height:96px;margin:-48px 0 0 -48px;border-radius:50%;background:var(--orange);color:#fff;display:flex;align-items:center;justify-content:center;padding-left:6px;box-shadow:var(--shadow-cta);
+           transition:transform var(--dur-ui) var(--ease),background var(--dur-fast) ease;}
+.film-poster:hover .film-play{transform:scale(1.06);background:var(--orange-hover);}
+.film-poster:active .film-play{transform:scale(.97);}
+.film-poster:focus-visible{outline:none;}
+.film-poster:focus-visible .film-play{outline:3px solid #fff;outline-offset:3px;}
+.film-meta{position:absolute;left:20px;bottom:20px;background:var(--dark);color:#fff;font-size:12.5px;font-weight:600;letter-spacing:.01em;padding:8px 13px;border-radius:var(--r-pill);}
+.film-frame video{display:block;width:100%;height:100%;background:#000;}
+@media(max-width:768px){.film{padding-bottom:24px;}.film-frame{border-radius:var(--r-md);}.film-play{width:68px;height:68px;margin:-34px 0 0 -34px;padding-left:4px;}.film-play svg{width:22px;height:26px;}.film-meta{left:12px;bottom:12px;font-size:11.5px;}}
+
+.evening{position:relative;background:var(--paper);}
+.evening-head{padding:clamp(72px,9vw,120px) clamp(20px,4vw,48px) clamp(28px,4vh,48px);}
+.evening-head .lead{margin-top:18px;max-width:640px;}
+.evening-track{display:flex;gap:clamp(24px,3vw,48px);padding:0 clamp(20px,4vw,48px) clamp(64px,8vh,96px);align-items:stretch;will-change:transform;}
+.moment{flex:0 0 auto;width:min(640px,78vw);display:flex;flex-direction:column;}
+.moment-time{font-family:var(--font-display);font-size:clamp(44px,5vw,72px);font-weight:700;color:var(--orange);letter-spacing:-0.04em;line-height:1;margin-bottom:14px;font-variant-numeric:tabular-nums;}
+.moment .h3{margin-bottom:10px;}
+.moment .body{max-width:520px;margin-bottom:22px;}
+.moment-visual{flex:1;min-height:0;}
+.moment-frame{height:min(44vh,420px);border-radius:var(--r-md);overflow:hidden;border:1px solid var(--border);box-shadow:var(--shadow-card);background:#fff;}
+.moment-frame img{display:block;width:100%;height:100%;object-fit:contain;object-position:top left;}
+.moment-cover img{object-fit:cover;}
+.moment-end{flex:0 0 clamp(20px,4vw,48px);}
+.wa-device{background:#111B21;border-radius:22px;overflow:hidden;box-shadow:var(--shadow-card),0 0 0 1px var(--white-a06);}
+.wa-head{background:#202C33;padding:13px 17px;display:flex;align-items:center;gap:11px;border-bottom:1px solid var(--white-a06);}
+.wa-avatar{width:36px;height:36px;border-radius:50%;background:var(--whatsapp);display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.tel-card{background:var(--paper);border:1px solid var(--border);border-radius:var(--r-lg);padding:24px;box-shadow:var(--shadow-hairline);}
+.tel-card .pill{margin-bottom:18px;}
+
+/* ---- Statement ---- */
+.statement{color:#fff;text-align:center;}
+.statement .ink{color:var(--dark);}
+.statement .pill-dark{margin-top:36px;}
+
+/* ---- Dashboard mit Anmerkungen ---- */
+.anno-wrap{position:relative;}
+.frame{border-radius:var(--r-md);overflow:hidden;border:1px solid var(--border);box-shadow:var(--shadow-float);background:#fff;}
+.frame img{display:block;width:100%;height:auto;}
+.annos{position:absolute;inset:0;pointer-events:none;}
+.anno{position:absolute;display:flex;align-items:center;gap:12px;pointer-events:auto;}
+.anno i{width:14px;height:14px;border-radius:50%;background:var(--orange);box-shadow:0 0 0 5px rgba(255,92,53,.25);flex:none;}
+.anno-card{background:var(--dark);color:#fff;border-radius:var(--r-sm);padding:12px 16px;width:250px;box-shadow:var(--shadow-modal);}
+.anno-card strong{display:block;font-size:14px;color:#fff;margin-bottom:3px;}
+.anno-card p{font-size:12.5px;line-height:1.5;color:var(--white-a62);}
+.anno[data-side="right"]{transform:translate(-7px,-50%);}
+.anno[data-side="left"]{flex-direction:row-reverse;transform:translate(calc(-100% + 7px),-50%);}
+.anno-list{display:none;margin-top:28px;}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin-top:clamp(48px,6vw,80px);border-top:1px solid var(--border);}
+.fact{padding:28px 28px 28px 0;border-right:1px solid var(--border);}
+.fact:last-child{border-right:none;}
+.fact + .fact{padding-left:28px;}
+.fact strong{display:block;font-size:17px;margin-bottom:6px;}
+.fact p{font-size:14.5px;line-height:1.6;}
+
+/* ---- Gruender ---- */
+.founder{display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);min-height:88vh;}
+.founder-photo{position:relative;overflow:hidden;min-height:480px;}
+.founder-photo img{position:absolute;inset:-6% 0;width:100%;height:112%;object-fit:cover;object-position:center 20%;}
+.founder-copy{padding:clamp(56px,7vw,110px) clamp(24px,5vw,80px);display:flex;flex-direction:column;justify-content:center;}
+.founder-copy .body{max-width:560px;}
+.founder-copy .body + .body{margin-top:14px;}
+.founder-quote{font-family:var(--font-display);font-size:clamp(22px,2.4vw,30px);font-weight:700;letter-spacing:-0.024em;line-height:1.35;margin:30px 0 24px;max-width:600px;}
+.press-item{display:flex;align-items:center;gap:14px;padding:14px 16px;background:var(--white-a04);border:1px solid var(--white-a10);border-radius:var(--r-sm);text-decoration:none;margin:14px 0;max-width:460px;}
+.press-item:hover{background:var(--white-a08);}
+
+/* ---- Zahlen ---- */
+.numbers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--border);border-bottom:1px solid var(--border);}
+.number{padding:44px 28px;text-align:center;border-left:1px solid var(--border);}
+.number:first-child{border-left:none;}
+.number-v{font-family:var(--font-display);font-size:clamp(64px,8vw,116px);font-weight:700;color:var(--orange);letter-spacing:-0.04em;line-height:1;margin-bottom:14px;}
+.number p{max-width:240px;margin:0 auto;font-size:15px;line-height:1.55;}
+.numbers-note{max-width:620px;margin:28px auto 0;text-align:center;}
+
+/* ---- CTA ---- */
+.chips{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;}
+.chip{display:inline-flex;align-items:center;gap:9px;background:var(--white-a04);border:1px solid var(--white-a10);border-radius:var(--r-pill);padding:10px 18px;font-size:13.5px;color:var(--white-a85);font-weight:500;}
+.chip i{width:18px;height:18px;border-radius:50%;background:var(--orange-a18);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}
+
+/* ---- Footer ---- */
+.footer{padding:40px 0;border-top:1px solid var(--border);background:var(--paper);}
+.footer-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;}
+.footer-links{display:flex;gap:22px;flex-wrap:wrap;}
+.footer-links a,.footer-links button{font-size:12.5px;color:var(--muted);text-decoration:none;background:transparent;border:none;padding:0;cursor:pointer;font-family:inherit;}
+.footer-links a:hover,.footer-links button:hover{color:var(--dark);}
+
+/* ---- Demos ---- */
+@keyframes dotPulse{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-2px)}}
+.t-dot{width:5px;height:5px;border-radius:50%;display:inline-block;animation:dotPulse 1.2s infinite;}
+
+/* ---- Bewegung reduzieren ---- */
+@media(prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto;}
+  .t-dot{animation:none;opacity:.65;}
+  .hero-in > *{opacity:1;}
+  .btn:hover,.btn:active,.nav-cta:hover,.nav-cta:active,.icon-btn:active,.btn-hover-primary:hover,.btn-hover-primary:active{transform:none!important;}
+  .link-arrow{transition:none;}
+}
+
+/* ---- Responsive ---- */
+@media(max-width:1023px){
+  .grid2{grid-template-columns:1fr;gap:48px;}
+  .evening-track{flex-direction:column;gap:64px;}
+  .moment{width:100%;}
+  .moment-frame{height:auto;max-height:420px;}
+  .annos{display:none;}
+  .anno-list{display:block;}
+  .facts{grid-template-columns:1fr;}
+  .fact{border-right:none;border-bottom:1px solid var(--border);padding:22px 0;}
+  .fact:last-child{border-bottom:none;}
+  .fact + .fact{padding-left:0;}
+  .founder{grid-template-columns:1fr;min-height:0;}
+  .founder-photo{min-height:0;aspect-ratio:4/3;}
+  .numbers{grid-template-columns:1fr;}
+  .number{border-left:none;border-top:1px solid var(--border);}
+  .number:first-child{border-top:none;}
+  .hero[data-mode="static"] .hero-steps{grid-template-columns:1fr;gap:28px;}
+}
+@media(max-width:768px){
+  .nav-links{display:none;}
+  .nav-mobile-only{display:inline-block;}
+  .nav-right{gap:16px;}
+  .hero-ctas .btn{width:100%;}
+  .hero-fan img{width:38%;}
+  .h2-xl{font-size:clamp(42px,12vw,64px);}
+  .moment{width:100%;}
+}
+`;
 
 export default function Home() {
   const [showModal, setShowModal] = useState(false);
-  // Das Popup hat sich vorher bei JEDEM Besuch wieder aufgedraengt — auch wenn
-  // man es zehnmal weggeklickt hat. Eine einmal getroffene Entscheidung gilt
-  // jetzt, wie beim Cookie-Banner auch.
   const [showPilot, setShowPilot] = useState(false);
   useEffect(() => {
     try {
@@ -718,931 +1289,313 @@ export default function Home() {
   }
   const pilot = usePilotStatus();
   const offer = getOffer(pilot);
-  const scrollY = useScrollY();
-  const navScrolled = scrollY > 8;
-  const { started, reduced } = useHeroStart();
-  // Die Hero-Parallaxe ist mit dem Dashboard-Mockup entfallen — es gibt kein
-  // scrollgetriebenes Element mehr im Hero.
+  const navSolid = useNavScrolled(8);
+  const [navDark, setNavDark] = useState(true);
+
+  // 3D-Buehne: Modus (static/3d), erster Frame gezeichnet, Geraete im Bild.
+  const [stageMode, stageFallback] = useStageMode();
+  const [stageReady, setStageReady] = useState(false);
+  const [stageActive, setStageActive] = useState(true);
+
+  const heroCta = pilot.phase === "flash" ? "30 Tage gratis sichern"
+    : pilot.phase === "normal" ? "14 Tage kostenlos testen"
+    : "6 Monate gratis sichern";
+  const stickyOn = useStickyCta();
+
+  // Nav-Farbe folgt der Flaeche unter ihr; die Buehne rendert nur, solange
+  // der Hero (inkl. Pin und Ausfahrt) im Bild ist. Haengt am Modus: der Pin
+  // veraendert das Layout, danach muessen die Trigger neu entstehen.
+  useEffect(() => {
+    const gsap = motion();
+    const ctx = gsap.context(() => {
+      const darkSections = gsap.utils.toArray<HTMLElement>("[data-hero], section.dark");
+      const over = new Set<Element>();
+      darkSections.forEach((el) => ScrollTrigger.create({
+        trigger: el, start: "top 68px", end: "bottom 68px",
+        onToggle: (s) => { if (s.isActive) over.add(el); else over.delete(el); setNavDark(over.size > 0); },
+      }));
+      // Buehne aktiv, solange die Presse-Zeile (erstes Element nach dem Hero)
+      // den oberen Rand noch nicht erreicht hat: Hero-Pin plus Ausfahrt.
+      ScrollTrigger.create({
+        trigger: "[data-press]", start: "top top", end: "max",
+        onToggle: (s) => setStageActive(!s.isActive),
+      });
+    });
+    return () => ctx.revert();
+  }, [stageMode]);
+
+  useEffect(() => {
+    if (pilot.loading) return;
+    const id = requestAnimationFrame(() => refreshScroll());
+    return () => cancelAnimationFrame(id);
+  }, [pilot.loading]);
+  useEffect(() => {
+    const fonts = (document as Document & { fonts?: { ready: Promise<unknown> } }).fonts;
+    fonts?.ready.then(() => refreshScroll()).catch(() => {});
+  }, []);
+  useEffect(() => { if (stageMode === "3d") requestAnimationFrame(() => refreshScroll()); }, [stageMode]);
+
+  const badge = pilot.phase === "flash" ? "Pilotplätze vergeben. Jetzt 48 Stunden: 30 Tage gratis"
+    : pilot.phase === "normal" ? "14 Tage kostenlos testen"
+    : pilot.spotsLeft <= 1 ? "Nur mehr 1 Platz frei. 6 Monate gratis"
+    : pilot.spotsLeft === 2 ? "Nur mehr 2 Plätze frei. 6 Monate gratis"
+    : "Die ersten 3 Restaurants Osttirols bekommen 6 Monate gratis";
+
+  const arrow = <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8h9M8.5 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+  const tick = <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M1.5 5l2.5 2.5 4.5-4.5" stroke="var(--orange)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+
+  const flash = pilot.phase === "flash" && pilot.deadline ? (
+    <button onClick={()=>setShowModal(true)} className="btn-hover-primary" style={{
+      display:"inline-flex",alignItems:"center",gap:"14px",flexWrap:"wrap",marginTop:"26px",
+      background:"var(--orange-a12)",border:"1px solid var(--orange-a28)",
+      borderRadius:"var(--r-pill)",padding:"10px 12px 10px 22px",cursor:"pointer",fontFamily:"inherit",color:"#fff",
+    }}>
+      <span style={{fontSize:"14px",fontWeight:600}}>30 Tage gratis, solange die Uhr läuft</span>
+      <span style={{display:"inline-flex",alignItems:"center",gap:"8px",background:"var(--orange)",borderRadius:"var(--r-pill)",padding:"7px 16px"}}>
+        <span style={{fontSize:"15px"}}><Countdown deadline={pilot.deadline} compact/></span>
+        {arrow}
+      </span>
+    </button>
+  ) : null;
 
   return (
-    <>
-      <style>{`
-        /* Playfair kommt aus next/font (layout.tsx, --font-playfair) — selbst
-           gehostet und vorgeladen. Der frueher hier stehende @import auf
-           Google Fonts hat dieselbe Schrift ein zweites Mal geholt. */
-        *{margin:0;padding:0;box-sizing:border-box;}
-        :root{--orange:#FF5C35;--dark:#1A1A2E;--paper:#FFFFFF;--paper-alt:#F5F6F8;--muted:#5F5F73;--border:#E6E8EC;
-              /* Eine Groesse, eine Quelle: die Hero-Headline und die Hoehe des
-                 dunklen Blocks haengen beide an diesem Token. */
-              --h1:clamp(46px,6.6vw,92px);
-              --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;}
-        html{scroll-behavior:smooth;}
-        body{font-family:var(--font-sans);background:var(--paper);color:var(--dark);overflow-x:hidden;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;}
-        ::selection{background:rgba(255,92,53,.18);}
+    <div data-stage={stageMode} data-ready={stageReady ? "1" : "0"}>
+      <style>{CSS}</style>
+      <noscript><style>{`.rv,.rv-s [data-rv],.hero-in > *{opacity:1!important;}`}</style></noscript>
 
-        .btn-hover-primary{transition:transform .25s cubic-bezier(.16,1,.3,1), background .2s ease, box-shadow .25s ease;}
-        .btn-hover-primary:hover{background:#F04E28!important;transform:scale(1.02);box-shadow:0 10px 30px rgba(255,92,53,.25);}
-        .btn-hover-primary:active{transform:scale(.99);}
-        .btn-hover-light{transition:transform .25s cubic-bezier(.16,1,.3,1), border-color .2s ease, background .2s ease;}
-        .btn-hover-light:hover{border-color:#CBD0D8!important;background:var(--paper-alt)!important;}
-        .btn-hover-light:active{transform:scale(.99);}
-        .btn-ghost{transition:transform .25s cubic-bezier(.16,1,.3,1), border-color .2s ease, background .2s ease;}
-        .btn-ghost:hover{border-color:rgba(255,255,255,.45)!important;background:rgba(255,255,255,.05)!important;}
-        .btn-ghost:active{transform:scale(.99);}
-        .nav-link{transition:color .2s ease;}
-        .nav-link:hover{color:var(--dark)!important;}
-        .nav-cta{transition:background .25s ease,color .25s ease,transform .25s cubic-bezier(.16,1,.3,1);}
-        .nav-cta:hover{background:var(--orange)!important;border-color:var(--orange)!important;color:#fff!important;transform:scale(1.03);}
-        .nav-cta:active{transform:scale(.99);}
-        /* Rueckmeldung auf den Druck, nicht erst auf das Loslassen. */
-        .icon-btn{transition:background .2s ease, transform .2s cubic-bezier(.16,1,.3,1);}
-        .icon-btn:hover{background:rgba(255,255,255,.16)!important;}
-        .icon-btn:active{transform:scale(.94);}
+      <PhoneStage mode={stageMode} active={stageActive} ready={stageReady} onReady={() => setStageReady(true)} onFail={stageFallback}/>
 
-        .soft-card{transition:transform .45s cubic-bezier(.16,1,.3,1), box-shadow .45s cubic-bezier(.16,1,.3,1);}
-        .soft-card:hover{transform:translateY(-5px);box-shadow:0 24px 60px rgba(26,26,46,.10);}
-
-        .input-soft{width:100%;padding:13px 16px;border:1px solid var(--border);border-radius:14px;font-size:14px;font-family:inherit;background:#fff;color:#1A1A2E;outline:none;transition:border-color .2s ease, box-shadow .2s ease;}
-        .input-soft:focus{border-color:#FF5C35;box-shadow:0 0 0 3px rgba(255,92,53,.1);}
-
-        @keyframes dotPulse{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-2px)}}
-        .t-dot{width:5px;height:5px;border-radius:50%;display:inline-block;animation:dotPulse 1.2s infinite;}
-
-        .link-arrow{transition:gap .25s cubic-bezier(.16,1,.3,1);}
-        .link-arrow:hover{gap:13px!important;}
-        .press-link{transition:opacity .2s ease;}
-        .press-link:hover{text-decoration:underline!important;text-underline-offset:3px;}
-
-        /* Blog-Link nur dort zeigen, wo die Desktop-Linkzeile ausgeblendet ist. */
-        .nav-mobile-only{display:none;}
-
-        /* Bewegung reduzieren: keine Skalierungen, kein Puls, kein
-           Smooth-Scroll. Die Deckkraft-Blenden bleiben — sie helfen beim
-           Verstehen und loesen keine vestibulaeren Reize aus. */
-        @media(prefers-reduced-motion:reduce){
-          html{scroll-behavior:auto;}
-          .t-dot{animation:none;opacity:.65;}
-          .btn-hover-primary:hover,.btn-hover-primary:active,
-          .btn-hover-light:active,.btn-ghost:active,
-          .nav-cta:hover,.nav-cta:active,
-          .icon-btn:active,.soft-card:hover{transform:none!important;}
-          .soft-card{transition:box-shadow .2s ease;}
-          /* Pfeil-Abstand springt statt zu wandern — Hover bleibt erkennbar. */
-          .link-arrow{transition:none!important;}
-        }
-
-        @media(max-width:768px){
-          /* Kein hero-h1/hero-sub-Override mehr: beide Groessen stecken in
-             ihren clamp()-Werten. Zwei Wahrheitsquellen fuer dieselbe Groesse
-             waeren genau der Fehler, an dem die Naht zerbrechen wuerde. */
-          .pain-grid{grid-template-columns:1fr!important;gap:44px!important;}
-          .feat-big-grid{grid-template-columns:1fr!important;}
-          .feat-detail-grid{grid-template-columns:1fr!important;gap:44px!important;}
-          .numbers-grid{grid-template-columns:1fr!important;}
-          .number-item{border-right:none!important;border-bottom:1px solid rgba(255,255,255,.08)!important;}
-          .wa-section-grid{grid-template-columns:1fr!important;gap:48px!important;}
-          .wa-mockup-col{display:none!important;}
-          .booking-grid{grid-template-columns:1fr!important;gap:48px!important;}
-          .demo-split{grid-template-columns:1fr!important;gap:44px!important;}
-          .nav-links-hide{display:none!important;}
-          .nav-mobile-only{display:inline-block!important;}
-          .statement-h{font-size:34px!important;}
-          .founder-grid{grid-template-columns:1fr!important;gap:48px!important;}
-          .founder-photos{max-width:420px;margin:0 auto!important;}
-          .why-row{grid-template-columns:1fr!important;gap:10px!important;}
-          /* Screenshot-Reihen stapeln; die gespiegelte Reihe muss das Bild
-             wieder nach unten holen, sonst steht es auf Mobil ueber dem Text. */
-          .shot-row{grid-template-columns:1fr!important;gap:28px!important;}
-          .shot-row-flip > div:first-child{order:2;}
-          .shot-row-flip > div:last-child{order:1;}
-        }
-      `}</style>
-
-      {/* ===== NAV (opake Flaeche, verdichtet beim Scrollen) ===== */}
-      <nav style={{
-        display:"flex",alignItems:"center",justifyContent:"space-between",
-        padding: navScrolled ? "12px 32px" : "18px 32px",
-        position:"sticky",top:0,zIndex:100,
-        background: "var(--paper)",
-        borderBottom: navScrolled ? "1px solid var(--border)" : "1px solid transparent",
-        transition:"padding .35s cubic-bezier(.16,1,.3,1), background .35s ease, border-color .35s ease",
-      }}>
-        <a href="/" aria-label="Butlery — zur Startseite" style={{display:"block",lineHeight:0}}>
-          <img src="/butlery-logo-dunkel.png" width={1416} height={496} alt="Butlery" style={{height:"26px",width:"auto",display:"block"}}/>
-        </a>
-        <div style={{display:"flex",alignItems:"center",gap:"22px"}}>
-          <div className="nav-links-hide" style={{display:"flex",gap:"30px",alignItems:"center"}}>
-            {[["#einblick","Einblick"],["#features","Funktionen"],["/blog","Blog"],["/presse","Presse"],["/demo","Demo"]].map(([h,l])=>(
-              <a key={h} href={h} className="nav-link" style={{textDecoration:"none",color:"var(--muted)",fontSize:"14px",fontWeight:500}}>{l}</a>
-            ))}
+      {/* ===== NAV ===== */}
+      <nav className="nav" data-theme={navDark ? "dark" : "light"} data-solid={navSolid ? "1" : "0"}>
+        <div className="wrap">
+          <a href="/" aria-label="Butlery, zur Startseite" className="nav-logo">
+            <img src="/butlery-logo-hell.png" width={1416} height={496} alt="Butlery" className="logo-hell"/>
+            <img src="/butlery-logo-dunkel.png" width={1416} height={496} alt="Butlery" className="logo-dunkel"/>
+          </a>
+          <div className="nav-right">
+            <div className="nav-links">
+              {[["#abend","Ein Abend"],["#dashboard","Dashboard"],["/pricing","Preise"],["/blog","Blog"],["/demo","Demo"],["#kontakt","Kontakt"]].map(([h,l])=>(
+                <a key={h} href={h} className="nav-link">{l}</a>
+              ))}
+            </div>
+            <a href="/demo" className="nav-link nav-mobile-only">Demo</a>
+            <a href="/login" className="nav-link">Login</a>
+            <button className="nav-cta" onClick={()=>setShowModal(true)}>Jetzt testen</button>
           </div>
-          {/* Auf Mobile ist die Linkzeile ausgeblendet — Blog bleibt hierueber erreichbar. */}
-          <a href="/blog" className="nav-link nav-mobile-only" style={{textDecoration:"none",color:"var(--muted)",fontSize:"14px",fontWeight:500}}>Blog</a>
-          <a href="/login" className="nav-link" style={{textDecoration:"none",color:"var(--muted)",fontSize:"14px",fontWeight:500}}>Login</a>
-          <button className="nav-cta" onClick={()=>setShowModal(true)} style={{background:"var(--dark)",color:"#fff",border:"1px solid var(--dark)",padding:"9px 20px",borderRadius:"100px",fontSize:"13px",fontWeight:500,cursor:"pointer",fontFamily:"inherit"}}>
-            Jetzt testen
-          </button>
         </div>
       </nav>
 
-      {/* ===== HERO — "DIE NAHT" =====
-          Die Kante zwischen dunkler und heller Flaeche laeuft mitten durch die
-          Headline: oben die alte Welt (Anruf, Buch) weiss auf Dunkel, unten das
-          Ergebnis orange auf Weiss. Der Blickfang ist die Kante selbst, nicht
-          ein zusaetzliches Element.
+      {/* ===== HERO: Buehne mit drei iPhones ===== */}
+      <Hero mode={stageMode} badge={badge} heroCta={heroCta} onRegister={()=>setShowModal(true)} flash={flash}/>
 
-          WICHTIG fuer spaetere Aenderungen:
-          - Die Naht ist schlicht die Unterkante des dunklen Blocks. Sie zielt
-            auf NICHTS Berechnetes — deshalb kann sie auch nichts verfehlen.
-            "Buch." hat keine Unterlaenge, "Kein Chaos." beginnt erst 0,196em
-            unter der Kante: dazwischen liegt ein leerer Korridor von ~25px.
-          - An der Naht KEIN Radius, KEINE Hairline, KEIN Schatten, KEIN Verlauf.
-            Jede Verschoenerung zerstoert den Entwurf sofort.
-          - Wer die Headline umformuliert, muss DREI kurze Zeilen beibehalten,
-            die letzte davon die Pointe. Zwei oder vier zerlegen die Komposition. */}
-      <div style={{background:"var(--dark)",position:"relative",marginTop:"-73px",paddingTop:"calc(73px + clamp(52px,4.5vw,60px))",paddingBottom:"calc(var(--h1) * .06)"}}>
-        <div style={{maxWidth:"1180px",margin:"0 auto",padding:"0 clamp(22px,3vw,32px)"}}>
-          <HeroIn at={0} reduced={reduced} started={started}>
-            <RenameMark/>
-          </HeroIn>
-          <HeroIn at={reduced?0:90} reduced={reduced} started={started}>
-            {/* alignItems:flex-start, damit der Punkt bei zweizeiligem Umbruch
-                an der ersten Zeile bleibt statt mittig daneben zu schweben. */}
-            <div style={{display:"inline-flex",alignItems:"flex-start",gap:"8px",background:"rgba(255,92,53,.1)",borderRadius:"18px",padding:"7px 16px",marginBottom:"26px"}}>
-              <div style={{width:"6px",height:"6px",borderRadius:"50%",background:"#FF5C35",flexShrink:0,marginTop:"6px"}}/>
-              <span style={{fontSize:"12px",color:"#FF5C35",fontWeight:600,letterSpacing:"0.017em"}}>
-                {pilot.phase === "flash" ? "Pilotplätze vergeben. Jetzt 48 Stunden: 30 Tage gratis"
-                  : pilot.phase === "normal" ? "14 Tage kostenlos testen"
-                  : pilot.spotsLeft <= 1 ? "Nur mehr 1 Platz frei. 6 Monate gratis"
-                  : pilot.spotsLeft === 2 ? "Nur mehr 2 Plätze frei. 6 Monate gratis"
-                  : "Die ersten 3 Restaurants Osttirols bekommen 6 Monate gratis"}
-              </span>
-            </div>
-          </HeroIn>
-          {/* Screenreader hoeren einen vollstaendigen Satz; die dritte Zeile
-              unterhalb der Naht ist aria-hidden, damit nichts doppelt vorkommt. */}
-          <h1 aria-label={`${HERO_LINES[0]} ${HERO_LINES[1]} ${HERO_LINES[2]}`} style={{margin:0}}>
-            <HeroIn at={reduced?120:170} reduced={reduced} started={started}>
-              <span aria-hidden="true" style={heroLine}>{HERO_LINES[0]}</span>
-            </HeroIn>
-            <HeroIn at={reduced?180:250} reduced={reduced} started={started}>
-              <span aria-hidden="true" style={heroLine}>{HERO_LINES[1]}</span>
-            </HeroIn>
-          </h1>
+      {/* ===== PRESSE (erstes Element nach dem Hero: Bezug fuer Ausfahrt und Buehne) ===== */}
+      <div className="wrap" data-press>
+        <div className="press">
+          <span>Darüber berichtet haben</span>
+          {[
+            ["ORF Tirol","https://on.orf.at/video/14326374/tirol-heute-vom-07062026",true],
+            ["Tiroler Tageszeitung","https://www.tt.com/artikel/30935315/noch-lehrling-und-schon-sein-eigener-chef-19-jaehriger-startet-mit-app-firma-durch",false],
+            ["top.tirol","https://top.tirol/news/reservierungen-besser-im-blick",false],
+          ].map(([l,h,video])=>(
+            <a key={h as string} href={h as string} target="_blank" rel="noopener noreferrer">
+              {video && <svg width="10" height="12" viewBox="0 0 10 12" fill="none" aria-hidden="true"><path d="M1 1l8 5-8 5z" fill="var(--orange)"/></svg>}
+              {l as string}
+            </a>
+          ))}
         </div>
       </div>
 
-      {/* ═══ NAHT ═══ — hier wechselt die Fläche, hart, ohne jede Kantenzier. */}
-
-      <div style={{background:"var(--paper)"}}>
-        <div style={{maxWidth:"1180px",margin:"0 auto",padding:"0 clamp(22px,3vw,32px)"}}>
-          <HeroIn at={reduced?240:390} reduced={reduced} started={started}>
-            <div aria-hidden="true" style={{...heroLine,color:"#FF5C35",marginBottom:"28px"}}>{HERO_LINES[2]}</div>
-          </HeroIn>
-
-          <HeroIn at={reduced?300:470} reduced={reduced} started={started}>
-            <p style={{color:"var(--muted)",fontSize:"clamp(16px,1.35vw,18px)",lineHeight:1.75,fontWeight:400,maxWidth:"560px",marginBottom:"34px"}}>
-              Freitag, halb acht. Die Küche steht voll, das Telefon läutet, dein Kellner blättert im Buch und sucht einen freien Tisch für vier. Drei Minuten, in denen niemand serviert. <strong style={{color:"var(--dark)",fontWeight:600}}>Butlery erledigt genau das in drei Sekunden.</strong>
-            </p>
-          </HeroIn>
-
-          {pilot.phase === "flash" && pilot.deadline && (
-            <HeroIn at={reduced?330:510} reduced={reduced} started={started}>
-              <button onClick={()=>setShowModal(true)} className="btn-hover-primary" style={{
-                display:"inline-flex",alignItems:"center",gap:"14px",flexWrap:"wrap",
-                background:"rgba(255,92,53,.07)",border:"1px solid rgba(255,92,53,.28)",
-                borderRadius:"100px",padding:"10px 12px 10px 22px",marginBottom:"22px",
-                cursor:"pointer",fontFamily:"inherit",
-              }}>
-                <span style={{fontSize:"14px",fontWeight:600,color:"var(--dark)"}}>30 Tage gratis, solange die Uhr läuft</span>
-                <span style={{display:"inline-flex",alignItems:"center",gap:"8px",background:"#FF5C35",borderRadius:"100px",padding:"7px 16px"}}>
-                  <span style={{fontSize:"15px",color:"#fff"}}><Countdown deadline={pilot.deadline} compact/></span>
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M3.5 8h9M8.5 4l4 4-4 4" stroke="#fff" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                </span>
-              </button>
-            </HeroIn>
-          )}
-
-          <HeroIn at={reduced?300:540} reduced={reduced} started={started}>
-            <div style={{display:"flex",alignItems:"center",gap:"14px",flexWrap:"wrap",marginBottom:"14px"}}>
-              <button className="btn-hover-primary" onClick={()=>setShowModal(true)} style={{background:"#FF5C35",color:"#fff",border:"none",padding:"16px 34px",borderRadius:"100px",fontSize:"16px",fontWeight:500,cursor:"pointer",fontFamily:"inherit"}}>
-                {pilot.phase === "flash" ? "30 Tage gratis sichern"
-                  : pilot.phase === "normal" ? "14 Tage kostenlos testen"
-                  : "6 Monate gratis sichern"}
-              </button>
-              <a href="/demo" className="btn-hover-light link-arrow" style={{display:"inline-flex",alignItems:"center",gap:"9px",background:"var(--paper)",color:"var(--dark)",border:"1px solid var(--border)",padding:"15px 28px",borderRadius:"100px",fontSize:"15px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",textDecoration:"none"}}>
-                Erst selbst ausprobieren
-                <svg width="15" height="15" viewBox="0 0 15 15" fill="none"><path d="M3.5 7.5h8M8 4l3.5 3.5L8 11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
-              </a>
-            </div>
-          </HeroIn>
-
-          <HeroIn at={reduced?360:610} reduced={reduced} started={started}>
-            {/* Was nach der Gratiszeit kommt, gehoert neben den Button und nicht
-                auf eine Unterseite — sonst ist "gratis" ein Versprechen mit
-                unausgesprochener Rechnung. */}
-            <div style={{fontSize:"13px",color:"var(--muted)",lineHeight:1.7,marginBottom:"34px"}}>
-              Keine Kreditkarte · Demo ohne Anmeldung<br/>
-              Danach <a href="/pricing" style={{color:"var(--dark)",textDecoration:"underline",textUnderlineOffset:"3px"}}>129 €/Monat</a> · monatlich kündbar, keine Einrichtungsgebühr
-            </div>
-          </HeroIn>
-
-          <HeroIn at={reduced?360:690} reduced={reduced} started={started}>
-            {/* Echte, nachpruefbare Belege — verlinkt, nicht behauptet. */}
-            <div style={{display:"flex",alignItems:"center",gap:"18px",flexWrap:"wrap",paddingTop:"24px",paddingBottom:"48px",borderTop:"1px solid var(--border)"}}>
-              <span style={{fontSize:"12.5px",color:"var(--muted)"}}>Darüber berichtet haben</span>
-              {[
-                ["ORF Tirol","https://on.orf.at/video/14326374/tirol-heute-vom-07062026",true],
-                ["Tiroler Tageszeitung","https://www.tt.com/artikel/30935315/noch-lehrling-und-schon-sein-eigener-chef-19-jaehriger-startet-mit-app-firma-durch",false],
-                ["top.tirol","https://top.tirol/news/reservierungen-besser-im-blick",false],
-              ].map(([l,h,video])=>(
-                <a key={h as string} href={h as string} target="_blank" rel="noopener noreferrer" className="press-link"
-                  style={{display:"inline-flex",alignItems:"center",gap:"7px",fontSize:"13px",color:"var(--dark)",fontWeight:500,textDecoration:"none"}}>
-                  {/* Nur der ORF-Beitrag ist ein Video — das Dreieck sagt das,
-                      ohne es hinschreiben zu muessen. */}
-                  {video && <svg width="10" height="12" viewBox="0 0 10 12" fill="none" aria-hidden="true"><path d="M1 1l8 5-8 5z" fill="#FF5C35"/></svg>}
-                  {l as string}
-                </a>
-              ))}
-            </div>
-          </HeroIn>
-        </div>
-      </div>
-
-      {/* ===== SO ARBEITEST DU DAMIT — echte Screenshots, jeder erklaert =====
-          Bewusst kein Raster aus gleichen Kacheln: die zwei breiten Ansichten
-          laufen ueber die volle Breite, die drei schmalen wechseln die Seite.
-          Das gibt Rhythmus, ohne dass eine Reihe wie die naechste aussieht. */}
-      <section id="einblick" style={{background:"var(--paper)",padding:"120px 32px 110px"}}>
-        <div style={{maxWidth:"1080px",margin:"0 auto"}}>
-          <Reveal>
-            <div style={{maxWidth:"620px",marginBottom:"64px"}}>
-              <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(30px,4.5vw,48px)",fontWeight:700,color:"var(--dark)",letterSpacing:"-0.03em",lineHeight:1.08,marginBottom:"16px"}}>
-                So sieht das aus, wenn du drin bist.
-              </h2>
-              <p style={{color:"var(--muted)",fontSize:"17px",lineHeight:1.8,fontWeight:400}}>
-                Keine Mockups, keine gezeichneten Beispiele. Das sind Bildschirmfotos aus dem laufenden Butlery.
-              </p>
-            </div>
+      {/* ===== FILM ===== */}
+      <section id="film" className="film">
+        <div className="wrap">
+          <Reveal className="sec-head center">
+            <h2 className="h2">Butlery in zwei Minuten.</h2>
+            <p className="lead muted">Freitag, 19 Uhr, das Telefon klingelt und keiner kann abheben. Der Film zeigt, was dann passiert und wie Butlery die Reservierung trotzdem annimmt.</p>
           </Reveal>
-
-          {/* 1 — DASHBOARD (breit) */}
-          <Reveal delay={60}>
-            <div style={{marginBottom:"22px"}}>
-              <h3 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(22px,2.8vw,30px)",fontWeight:700,color:"var(--dark)",letterSpacing:"-0.03em",lineHeight:1.2,marginBottom:"12px"}}>
-                Jede Reservierung auf einen Blick.
-              </h3>
-              <p style={{color:"var(--muted)",fontSize:"16px",lineHeight:1.8,fontWeight:400,maxWidth:"680px"}}>
-                Uhrzeit, Gast, Personenzahl, Tisch und der Weg, über den gebucht wurde: alles in einer Zeile.
-                Die Telefonnummer steht direkt beim Namen. Und was der Gast dazugeschrieben hat, steht auch dort.
-                <strong style={{color:"var(--dark)",fontWeight:600}}> Bitte um 2 Kinderstühle</strong> siehst du beim Eindecken.
-                Nicht erst, wenn die Familie schon vor dir steht.
-              </p>
-            </div>
-            <div style={{borderRadius:"16px",overflow:"hidden",border:"1px solid var(--border)",boxShadow:"0 24px 60px rgba(26,26,46,.10)",marginBottom:"88px"}}>
-              <img src="/dashboard.png" width={1697} height={780} loading="lazy" decoding="async" alt="Butlery Dashboard: Reservierungsliste mit Uhrzeit, Gast, Telefonnummer, Personenzahl, Tisch, Buchungskanal und Status; bei einem Gast steht die Notiz Bitte um 2 Kinderstühle" style={{width:"100%",height:"auto",display:"block"}}/>
-            </div>
-          </Reveal>
-
-          {/* 2 — TISCHKARTE (breit) */}
-          <Reveal delay={60}>
-            <div style={{marginBottom:"22px"}}>
-              <h3 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(22px,2.8vw,30px)",fontWeight:700,color:"var(--dark)",letterSpacing:"-0.03em",lineHeight:1.2,marginBottom:"12px"}}>
-                Wer sitzt wann an welchem Tisch.
-              </h3>
-              <p style={{color:"var(--muted)",fontSize:"16px",lineHeight:1.8,fontWeight:400,maxWidth:"680px"}}>
-                Die Tischkarte legt den ganzen Tag auf eine Zeitachse: welcher Tisch belegt ist, ab wann, wie lange noch
-                und mit wie vielen Personen. Freie Tische stehen als frei da. Die senkrechte orange Linie ist die
-                aktuelle Uhrzeit. Ein Blick sagt dir, was läuft und was in zwanzig Minuten frei wird.
-              </p>
-            </div>
-            <div style={{borderRadius:"16px",overflow:"hidden",border:"1px solid var(--border)",boxShadow:"0 24px 60px rgba(26,26,46,.10)",marginBottom:"88px"}}>
-              <img src="/tischkarte.png" width={1680} height={839} loading="lazy" decoding="async" alt="Butlery Tischkarte: Zeitachse von 11 bis 22 Uhr, je Tisch eine Spur mit Reservierungsblöcken, Namen und Personenzahl, freie Tische als frei markiert, senkrechte Linie für die aktuelle Uhrzeit" style={{width:"100%",height:"auto",display:"block"}}/>
-            </div>
-          </Reveal>
-
-          {/* 3 — WALK-IN (schmal, Bild links) */}
-          <Reveal delay={60}>
-            <div className="shot-row" style={{display:"grid",gridTemplateColumns:"minmax(0,420px) minmax(0,1fr)",gap:"60px",alignItems:"center",marginBottom:"88px"}}>
-              <div style={{borderRadius:"16px",overflow:"hidden",border:"1px solid var(--border)",boxShadow:"0 24px 60px rgba(26,26,46,.10)"}}>
-                <img src="/walk-in.png" width={458} height={507} loading="lazy" decoding="async" alt="Walk-in-Formular: Name des Gastes, Telefon, Personen, Datum und Uhrzeit; darunter der Vorschlag Tisch 4 für 4 Personen von 16:00 bis 18:30 Uhr" style={{width:"100%",height:"auto",display:"block"}}/>
-              </div>
-              <div>
-                <h3 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(22px,2.8vw,30px)",fontWeight:700,color:"var(--dark)",letterSpacing:"-0.03em",lineHeight:1.2,marginBottom:"12px"}}>
-                  Walk-in in zwanzig Sekunden.
-                </h3>
-                <p style={{color:"var(--muted)",fontSize:"16px",lineHeight:1.8,fontWeight:400}}>
-                  Es steht jemand vor dir und will einen Tisch. Name, Telefon, Personen, Datum, Uhrzeit. Mehr tippst du nicht.
-                  Butlery sucht den passenden freien Tisch selbst und sagt dir, welcher es ist und bis wann er hält.
-                  Bestätigen, eintragen, weiterarbeiten.
-                </p>
-              </div>
-            </div>
-          </Reveal>
-
-          {/* 4 — MANUELL (schmal, Bild rechts) */}
-          <Reveal delay={60}>
-            <div className="shot-row shot-row-flip" style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) minmax(0,420px)",gap:"60px",alignItems:"center",marginBottom:"88px"}}>
-              <div>
-                <h3 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(22px,2.8vw,30px)",fontWeight:700,color:"var(--dark)",letterSpacing:"-0.03em",lineHeight:1.2,marginBottom:"12px"}}>
-                  Oder du entscheidest selbst.
-                </h3>
-                <p style={{color:"var(--muted)",fontSize:"16px",lineHeight:1.8,fontWeight:400}}>
-                  Bei der manuellen Reservierung wählst du die Tische von Hand: einen einzelnen oder mehrere zum
-                  Zusammenschieben, mit laufender Kapazitätsanzeige darunter. Dazu hältst du fest, woher die Anfrage
-                  kam, und im Notizfeld stehen Allergien, Sonderwünsche oder der Anlass. Der Stammgast am Fenster
-                  bleibt der Stammgast am Fenster.
-                </p>
-              </div>
-              <div style={{borderRadius:"16px",overflow:"hidden",border:"1px solid var(--border)",boxShadow:"0 24px 60px rgba(26,26,46,.10)"}}>
-                <img src="/manuell-res.png" width={614} height={802} loading="lazy" decoding="async" alt="Manuelle Reservierung: Name, Telefon, E-Mail, Datum, Uhrzeit, Personen; Tischauswahl mit zwei markierten Tischen und der Anzeige 2 Tische, 9 Personen Kapazität; Kanalauswahl und Notizfeld" style={{width:"100%",height:"auto",display:"block"}}/>
-              </div>
-            </div>
-          </Reveal>
-
-          {/* 5 — WETTER (klein, Bild links) */}
-          <Reveal delay={60}>
-            <div className="shot-row" style={{display:"grid",gridTemplateColumns:"minmax(0,340px) minmax(0,1fr)",gap:"60px",alignItems:"center"}}>
-              <div style={{borderRadius:"14px",overflow:"hidden",border:"1px solid var(--border)",boxShadow:"0 18px 44px rgba(26,26,46,.10)"}}>
-                <img src="/wetter.png" width={324} height={222} loading="lazy" decoding="async" alt="Wetter-Panel im Dashboard: aktuell 29 Grad, überwiegend sonnig, darunter der Stundenverlauf mit Temperaturen und Regenwahrscheinlichkeit" style={{width:"100%",height:"auto",display:"block"}}/>
-              </div>
-              <div>
-                <h3 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(22px,2.8vw,30px)",fontWeight:700,color:"var(--dark)",letterSpacing:"-0.03em",lineHeight:1.2,marginBottom:"12px"}}>
-                  Wenn der Regen kommt, weißt du es vorher.
-                </h3>
-                <p style={{color:"var(--muted)",fontSize:"16px",lineHeight:1.8,fontWeight:400,marginBottom:"14px"}}>
-                  In den Einstellungen legst du fest, welche Tische draußen stehen. Butlery schaut aufs Wetter und
-                  rechnet mit: Es kommt Regen, die Terrasse ist ausgebucht, drinnen ist auch alles vergeben. Dann
-                  müssten deine Gäste bei Regen aufstehen und gehen, weil kein Platz mehr da ist.
-                </p>
-                <p style={{color:"var(--muted)",fontSize:"16px",lineHeight:1.8,fontWeight:400}}>
-                  Butlery meldet sich rechtzeitig und schlägt vor, ein paar Innentische freizuhalten.
-                  <strong style={{color:"var(--dark)",fontWeight:600}}> Ob du das machst, entscheidest du.</strong> Der Puffer ist ein Vorschlag,
-                  kein Automatismus, und du kannst ihn jederzeit wieder aufheben.
-                </p>
-              </div>
-            </div>
+          <Reveal delay={120} y={40}>
+            <FilmPlayer/>
           </Reveal>
         </div>
       </section>
 
-      {/* ===== PAIN ===== */}
-      <section style={{background:"var(--paper)",padding:"130px 32px"}}>
-        <div className="pain-grid" style={{maxWidth:"1080px",margin:"0 auto",display:"grid",gridTemplateColumns:"1fr 1fr",gap:"80px",alignItems:"center"}}>
+      {/* ===== EIN ABEND MIT BUTLERY (horizontal) ===== */}
+      <Evening mode={stageMode}/>
+
+      {/* ===== STATEMENT ===== */}
+      <section className="sec orange statement">
+        <div className="wrap">
           <Reveal>
-            <div style={{background:"#fff",borderRadius:"24px",padding:"34px",boxShadow:"0 2px 6px rgba(26,26,46,.03), 0 24px 60px rgba(26,26,46,.06)"}}>
-              <div style={{display:"flex",alignItems:"center",gap:"9px",marginBottom:"22px"}}>
-                <div style={{width:"28px",height:"28px",borderRadius:"50%",background:"#FEE8E8",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M2 2l10 10M12 2L2 12" stroke="#E24B4A" strokeWidth="1.5" strokeLinecap="round"/></svg>
-                </div>
-                <span style={{fontSize:"13px",fontWeight:600,color:"var(--dark)"}}>Kommt dir das bekannt vor?</span>
-              </div>
-              {[
-                {t:"Das Telefon läutet mitten im Service",d:"Der Kellner lässt alles stehen. Gäste warten, Teller werden kalt."},
-                {t:"Blättern, rechnen, nachdenken",d:"Passt Tisch 3? Krieg ich die vier dazwischen noch unter?"},
-                {t:"Um 20 Uhr kommt niemand",d:"Der Tisch für vier bleibt leer. Der Abend ist gelaufen."},
-                {t:"Zettel, WhatsApp, Zurufe",d:"Wer hat den Sechser gebucht? Und wer den zweiten dazu?"},
-              ].map((s,i,arr)=>(
-                <div key={i} style={{display:"flex",alignItems:"flex-start",gap:"13px",padding:"14px 0",borderBottom:i<arr.length-1?"1px solid var(--border)":"none"}}>
-                  <div style={{width:"20px",height:"20px",borderRadius:"50%",background:"#FEE8E8",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,marginTop:"2px"}}>
-                    <svg width="9" height="9" viewBox="0 0 9 9" fill="none"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6" stroke="#E24B4A" strokeWidth="1.2" strokeLinecap="round"/></svg>
-                  </div>
-                  <div>
-                    <div style={{fontSize:"13.5px",fontWeight:500,color:"var(--dark)",marginBottom:"2px"}}>{s.t}</div>
-                    <div style={{fontSize:"12.5px",color:"var(--muted)",lineHeight:1.55}}>{s.d}</div>
-                  </div>
+            <h2 className="h2 h2-xl">Kein Anruf.<br/>Kein Buch.<br/><span className="ink">Kein Chaos.</span></h2>
+            <span className="pill pill-dark">
+              <svg width="18" height="18" viewBox="0 0 22 22" fill="none" aria-hidden="true"><path d="M11 2l2.4 7.4H21l-6.2 4.5 2.4 7.4L11 17l-6.2 3.8 2.4-7.4L1 9.4h7.6z" stroke="var(--orange)" strokeWidth="1.5" strokeLinejoin="round"/></svg>
+              Der einzige Anbieter in Österreich, der alle drei Kanäle vereint.
+            </span>
+          </Reveal>
+        </div>
+      </section>
+
+      {/* ===== DASHBOARD MIT ANMERKUNGEN ===== */}
+      <section id="dashboard" className="sec alt">
+        <div className="wrap">
+          <Reveal className="sec-head">
+            <h2 className="h2">Dein Abend auf einen Blick.</h2>
+            <p className="lead muted">Kein Mockup, keine Zeichnung. Das ist ein Bildschirmfoto aus dem laufenden Butlery, so wie es bei dir am Tresen steht.</p>
+          </Reveal>
+          <div className="anno-wrap">
+            <Tilt className="frame">
+              <img src="/dashboard.png" width={1697} height={780} loading="lazy" decoding="async" alt="Butlery Dashboard: Reservierungsliste mit Uhrzeit, Gast, Telefonnummer, Personenzahl, Tisch, Buchungskanal und Status; bei einem Gast steht die Notiz Bitte um 2 Kinderstühle; rechts das Wetter-Panel"/>
+            </Tilt>
+            <Reveal stagger className="annos" start="top 45%" delay={200}>
+              {ANNOS.map((a,i)=>(
+                <div key={i} data-rv className="anno" data-side={a.side} style={{left:`${a.x}%`,top:`${a.y}%`}}>
+                  <i/>
+                  <div className="anno-card"><strong>{a.t}</strong><p>{a.d}</p></div>
                 </div>
               ))}
-            </div>
-          </Reveal>
-          <Reveal delay={100}>
-            <div>
-              <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(30px,4vw,44px)",fontWeight:700,letterSpacing:"-0.03em",lineHeight:1.1,marginBottom:"22px"}}>Das Reservierungsbuch kostet dich jeden Abend Geld.</h2>
-              <p style={{color:"var(--muted)",fontSize:"17px",lineHeight:1.85,fontWeight:300,marginBottom:"16px"}}>Nicht auf einmal. In Minuten, die niemand mitzählt: der Anruf zwischen zwei Tellern, das Blättern, das Zurückrufen, die Reservierung, die zweimal im Buch steht.</p>
-              <p style={{color:"var(--muted)",fontSize:"17px",lineHeight:1.85,fontWeight:300}}>Rechne selbst: <strong style={{color:"var(--dark)",fontWeight:600}}>20 Anrufe am Abend, drei Minuten pro Stück</strong>. Das ist eine Stunde, in der dein Kellner am Telefon steht statt am Tisch. Jeden Abend.</p>
-            </div>
-          </Reveal>
-        </div>
-      </section>
-
-      {/* ===== STATEMENT (große Typo-Bühne) ===== */}
-      <section style={{background:"var(--paper-alt)",padding:"150px 32px"}}>
-        <div style={{maxWidth:"900px",margin:"0 auto",textAlign:"center"}}>
-          <Reveal>
-            <h2 className="statement-h" style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(38px,6vw,64px)",fontWeight:700,color:"#1A1A2E",letterSpacing:"-0.04em",lineHeight:1.06,marginBottom:"28px"}}>
-              Butlery nimmt dir<br/><span style={{color:"#FF5C35"}}>das Telefon ab.</span>
-            </h2>
-            <p style={{fontSize:"18px",color:"var(--muted)",fontWeight:300,maxWidth:"620px",margin:"0 auto 44px",lineHeight:1.85}}>
-              WhatsApp, Buchungsseite, Telefon: Deine Gäste reservieren so, wie es ihnen passt. Bei dir landet trotzdem alles in derselben Liste.
-            </p>
-          </Reveal>
-          <Reveal delay={120}>
-            <div style={{display:"inline-flex",alignItems:"center",gap:"16px",background:"#1A1A2E",borderRadius:"100px",padding:"14px 28px 14px 18px",textAlign:"left"}}>
-              <div style={{width:"36px",height:"36px",borderRadius:"50%",background:"rgba(255,92,53,.12)",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-                <svg width="18" height="18" viewBox="0 0 22 22" fill="none"><path d="M11 2l2.4 7.4H21l-6.2 4.5 2.4 7.4L11 17l-6.2 3.8 2.4-7.4L1 9.4h7.6z" stroke="#FF5C35" strokeWidth="1.5" strokeLinejoin="round"/></svg>
+            </Reveal>
+          </div>
+          <div className="anno-list">
+            {ANNOS.map((a,i)=>(
+              <div key={i} style={{display:"flex",gap:"12px",alignItems:"flex-start",padding:"14px 0",borderBottom:"1px solid var(--border)"}}>
+                <span style={{width:"10px",height:"10px",borderRadius:"50%",background:"var(--orange)",flex:"none",marginTop:"6px"}}/>
+                <div><strong style={{display:"block",fontSize:"15px"}}>{a.t}</strong><p className="small muted">{a.d}</p></div>
               </div>
-              <div style={{fontSize:"14px",fontWeight:500,color:"#FFFFFF",lineHeight:1.5}}>Der einzige Anbieter in Österreich, der alle drei Kanäle vereint.</div>
-            </div>
-          </Reveal>
-        </div>
-      </section>
-
-      {/* ===== FEATURES (Bento) ===== */}
-      <section id="features" style={{background:"var(--paper)",padding:"130px 32px"}}>
-        <div style={{maxWidth:"1080px",margin:"0 auto"}}>
-          <Reveal>
-            <div style={{textAlign:"center",marginBottom:"70px"}}>
-              <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(30px,4.5vw,48px)",fontWeight:700,letterSpacing:"-0.03em",lineHeight:1.08,marginBottom:"18px"}}>Drei Wege zu buchen.<br/>Ein Dashboard für alles.</h2>
-              <p style={{color:"var(--muted)",fontSize:"17px",fontWeight:300,maxWidth:"480px",margin:"0 auto"}}>Deine Gäste wählen selbst, wie sie reservieren. Du schaust trotzdem nur auf eine Liste.</p>
-            </div>
-          </Reveal>
-          <Reveal delay={80}>
-            <div className="feat-big-grid" style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"18px",marginBottom:"18px"}}>
-              <div className="soft-card" style={{background:"var(--dark)",borderRadius:"24px",padding:"36px"}}>
-                <div style={{background:"rgba(255,92,53,.12)",borderRadius:"100px",padding:"4px 13px",fontSize:"12px",fontWeight:600,color:"#FF5C35",display:"inline-block",marginBottom:"22px"}}>WhatsApp KI</div>
-                <h3 style={{fontFamily:"var(--font-playfair),serif",fontSize:"24px",fontWeight:700,color:"#FFFFFF",marginBottom:"12px",letterSpacing:"-0.022em"}}>Der Gast schreibt. Die KI bucht.</h3>
-                <p style={{color:"rgba(255,255,255,.5)",fontSize:"14.5px",lineHeight:1.7,fontWeight:300,marginBottom:"26px"}}>Deine Gäste schreiben auf WhatsApp, wie sie es gewohnt sind. Die KI fragt nach, was fehlt, und trägt die Reservierung ein. Auch um halb zwölf nachts.</p>
-                <FeatureChatDemo/>
-              </div>
-              <div className="soft-card" style={{background:"#fff",borderRadius:"24px",padding:"36px",boxShadow:"0 2px 6px rgba(26,26,46,.03)"}}>
-                <div style={{background:"rgba(255,92,53,.08)",borderRadius:"100px",padding:"4px 13px",fontSize:"12px",fontWeight:600,color:"#FF5C35",display:"inline-block",marginBottom:"22px"}}>KI Telefon · bald</div>
-                <h3 style={{fontFamily:"var(--font-playfair),serif",fontSize:"24px",fontWeight:700,color:"var(--dark)",marginBottom:"12px",letterSpacing:"-0.022em"}}>Es läutet. Die KI hebt ab.</h3>
-                <p style={{color:"var(--muted)",fontSize:"14.5px",lineHeight:1.7,fontWeight:300,marginBottom:"26px"}}>Kein verpasster Anruf mehr, auch nicht mitten im Service. Die KI nimmt den Tisch auf und trägt ihn ein. Diese Funktion ist gerade in Arbeit.</p>
-                <PhoneSteps/>
-              </div>
-            </div>
-          </Reveal>
-          {/* Der Screenshot, der hier stand, zeigte das alte Dashboard-Design
-              und ist mit dem Umbau ungueltig geworden. Die Liste bleibt — sie
-              nennt Dinge, die in den Screenshots oben nicht zu sehen sind. */}
-          <Reveal delay={140}>
-            <div className="feat-detail-grid" style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"56px",alignItems:"start",marginTop:"40px"}}>
-              <div>
-                <h3 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(24px,3vw,32px)",fontWeight:700,color:"var(--dark)",letterSpacing:"-0.03em",lineHeight:1.15,marginBottom:"14px"}}>
-                  Und das läuft im Hintergrund.
-                </h3>
-                <p style={{color:"var(--muted)",fontSize:"16px",lineHeight:1.8,fontWeight:400}}>
-                  Die Ansichten weiter oben sind das, was du täglich vor dir hast. Das hier passiert, ohne dass du daran denken musst.
-                </p>
-              </div>
-
-              <div>
-                <div>
-                  {[
-                    {t:"Eigene Buchungsseite",d:"Dein Link für Instagram, Google und die Website. Gäste reservieren auch um drei Uhr früh."},
-                    {t:"Eine Liste statt vier",d:"Egal woher die Reservierung kommt, sie steht am selben Ort und auf demselben Stand."},
-                    {t:"Erinnerungen von selbst",d:"Der Gast bekommt 24 Stunden und 2 Stunden vorher eine Nachricht. Wer nicht kann, sagt jetzt ab, statt einfach nicht zu kommen."},
-                    {t:"Nummer inklusive",d:"Du bekommst eine österreichische WhatsApp-Nummer, fertig eingerichtet. Dein privates Handy bleibt still."},
-                  ].map((f,i,arr)=>(
-                    <div key={i} style={{display:"flex",alignItems:"flex-start",gap:"13px",padding:"15px 0",borderBottom:i<arr.length-1?"1px solid var(--border)":"none"}}>
-                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" style={{flexShrink:0,marginTop:"3px"}}><path d="M2.5 8.5l3.5 3.5 7.5-8" stroke="#FF5C35" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                      <div>
-                        <div style={{fontSize:"15px",fontWeight:600,color:"var(--dark)",marginBottom:"3px"}}>{f.t}</div>
-                        <p style={{fontSize:"13.5px",color:"var(--muted)",lineHeight:1.65,fontWeight:300}}>{f.d}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </Reveal>
-        </div>
-      </section>
-
-      {/* ===== WHATSAPP NUMMER ===== */}
-      <section style={{background:"var(--dark)",padding:"130px 32px",position:"relative",overflow:"hidden"}}>
-        <div className="wa-section-grid" style={{maxWidth:"1080px",margin:"0 auto",display:"grid",gridTemplateColumns:"1fr 1fr",gap:"80px",alignItems:"center",position:"relative"}}>
-          <Reveal>
-            <div>
-              <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(30px,4vw,44px)",fontWeight:700,color:"#FFFFFF",letterSpacing:"-0.03em",lineHeight:1.1,marginBottom:"22px"}}>
-                Deine eigene<br/><span style={{color:"#25D366"}}>WhatsApp-Nummer.</span>
-              </h2>
-              <p style={{color:"rgba(255,255,255,.55)",fontSize:"16px",lineHeight:1.85,fontWeight:300,marginBottom:"18px"}}>
-                Du bekommst eine eigene österreichische WhatsApp-Business-Nummer, fertig eingerichtet. Deine Gäste schreiben dorthin, die KI antwortet und trägt ein.
-              </p>
-              <p style={{color:"rgba(255,255,255,.55)",fontSize:"16px",lineHeight:1.85,fontWeight:300,marginBottom:"34px"}}>
-                Um die Einrichtung kümmere ich mich. Du installierst nichts, du stellst nichts ein, und deine private Nummer bleibt privat.
-              </p>
-              <div style={{display:"flex",flexDirection:"column",gap:"17px"}}>
-                {[
-                  {t:"Eigene +43 Nummer",d:"Eine österreichische Nummer, die nur für Reservierungen da ist."},
-                  {t:"Fertig eingerichtet",d:"Ich mache das Setup. Du bekommst eine Nummer, die schon läuft."},
-                  {t:"Private Nummer bleibt privat",d:"Dein Handy bekommt am Sonntagabend keine Reservierungsanfragen mehr."},
-                  {t:"Antwortet auch um 23 Uhr",d:"Nachts, sonntags, am 24. Dezember. Kein Gast wartet auf eine Antwort."},
-                ].map((item,i)=>(
-                  <div key={i} style={{display:"flex",alignItems:"flex-start",gap:"13px"}}>
-                    <div style={{width:"21px",height:"21px",borderRadius:"50%",background:"rgba(37,211,102,.12)",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,marginTop:"2px"}}>
-                      <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M1.5 5l2.5 2.5 4.5-4.5" stroke="#25D366" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                    </div>
-                    <div>
-                      <div style={{fontSize:"14.5px",fontWeight:600,color:"#FFFFFF",marginBottom:"2px"}}>{item.t}</div>
-                      <div style={{fontSize:"13px",color:"rgba(255,255,255,.62)",fontWeight:400,lineHeight:1.55}}>{item.d}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </Reveal>
-
-          <Reveal delay={120}>
-            <div className="wa-mockup-col" style={{position:"relative"}}>
-              <div style={{position:"relative",zIndex:1,background:"#111B21",borderRadius:"22px",overflow:"hidden",boxShadow:"0 50px 110px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.05)"}}>
-                <div style={{background:"#202C33",padding:"13px 17px",display:"flex",alignItems:"center",gap:"11px",borderBottom:"1px solid rgba(255,255,255,.06)"}}>
-                  <div style={{width:"36px",height:"36px",borderRadius:"50%",background:"#25D366",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-                    <svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M10 1.5C5.3 1.5 1.5 5.3 1.5 10c0 1.5.4 2.9 1.1 4.2L1.5 18.5l4.4-1.1C7.1 18.1 8.5 18.5 10 18.5c4.7 0 8.5-3.8 8.5-8.5S14.7 1.5 10 1.5z" fill="white"/></svg>
-                  </div>
-                  <div>
-                    <div style={{fontSize:"13px",fontWeight:600,color:"#E9EDEF"}}>Alpengasthof</div>
-                    <div style={{fontSize:"11px",color:"#8696A0"}}>+43 720 123 456 · Online</div>
-                  </div>
-                </div>
-                <WhatsAppChatDemo/>
-              </div>
-            </div>
-          </Reveal>
-        </div>
-      </section>
-
-      {/* ===== BUCHUNGSWEGE (3 iPhones) ===== */}
-      <section style={{background:"var(--paper-alt)",padding:"130px 32px"}}>
-        <div style={{maxWidth:"1080px",margin:"0 auto"}}>
-          <Reveal>
-            <div style={{textAlign:"center",marginBottom:"76px"}}>
-              <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(30px,4.5vw,48px)",fontWeight:700,color:"#1A1A2E",letterSpacing:"-0.03em",lineHeight:1.08}}>
-                Deine Gäste buchen,<br/><span style={{color:"#FF5C35"}}>wie sie möchten.</span>
-              </h2>
-            </div>
-          </Reveal>
-
-          <div className="booking-grid" style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:"36px",alignItems:"start"}}>
-            {[
-              {
-                img:"/iphone_whatsapp.png", imgW:458, imgH:928,
-                alt:"WhatsApp-Chat auf dem iPhone: der Gast schreibt eine Reservierungsanfrage, der Butlery-Assistent fragt die fehlende Personenzahl nach und bestätigt den Tisch",
-                dev:false,
-                dotColor:"#25D366", labelColor:"#1A9D52", label:"WhatsApp KI", labelBg:"rgba(37,211,102,.08)",
-                h:<>Der Gast schreibt.<br/>Die KI bucht.</>,
-                p:"Deine Gäste schreiben, wie sie reden. Fehlt das Datum oder die Personenzahl, fragt die KI nach und bestätigt die Reservierung in Sekunden. Um Mitternacht genauso wie um sechs.",
-              },
-              {
-                img:"/iphone_bookingpage.png", imgW:502, imgH:1010,
-                alt:"Buchungsseite von Butlery auf dem iPhone: Auswahl von Datum, Uhrzeit und Personenzahl für die Tischreservierung",
-                dev:false,
-                // Kein Indigo/Violett — die Marke fuehrt Orange und Dunkelblau.
-                dotColor:"#1A1A2E", labelColor:"#1A1A2E", label:"Online Buchung", labelBg:"rgba(26,26,46,.06)",
-                h:<>Deine eigene<br/>Buchungsseite</>,
-                p:"Du bekommst einen eigenen Link für Instagram, Google und deine Website. Der Gast wählt Datum, Uhrzeit und Personenzahl. Nach 30 Sekunden steht die Reservierung bei dir im Dashboard.",
-              },
-              {
-                img:"/iphone_tel.png", imgW:458, imgH:928,
-                alt:"Eingehender Anruf auf dem iPhone, den der Telefonassistent von Butlery entgegennimmt. Diese Funktion ist noch in Entwicklung",
-                dev:true,
-                dotColor:"#FF5C35", labelColor:"#FF5C35", label:"KI Telefon · bald", labelBg:"rgba(255,92,53,.08)",
-                h:<>Es läutet.<br/>Die KI hebt ab.</>,
-                p:"Kein verpasster Anruf mehr, auch nicht mitten im Service. Die KI nimmt den Tisch auf und trägt ihn ein, egal wie voll es gerade ist. Diese Funktion ist gerade in Arbeit.",
-              },
-            ].map((c,i)=>(
-              <Reveal key={i} delay={i*120}>
-                <div style={{display:"flex",flexDirection:"column",alignItems:"center",textAlign:"center"}}>
-                  <div style={{position:"relative",marginBottom:"30px",width:"272px"}}>
-                    <div className="soft-card" style={{background:"#1A1A2E",borderRadius:"42px",padding:"10px",boxShadow:"0 40px 80px rgba(26,26,46,.18)"}}>
-                      <img src={c.img} width={c.imgW} height={c.imgH} loading="lazy" decoding="async" alt={c.alt} style={{width:"100%",height:"auto",borderRadius:"34px",display:"block",filter:c.dev?"brightness(.55)":"none"}}/>
-                    </div>
-                    {c.dev && (
-                      <div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center",borderRadius:"42px"}}>
-                        <div style={{background:"#1A1A2E",borderRadius:"100px",padding:"9px 18px",fontSize:"11px",fontWeight:600,color:"rgba(255,255,255,.85)",letterSpacing:"0.027em"}}>
-                          In Entwicklung
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                  <div style={{display:"inline-flex",alignItems:"center",gap:"7px",background:c.labelBg,borderRadius:"100px",padding:"5px 14px",marginBottom:"14px"}}>
-                    <div style={{width:"6px",height:"6px",borderRadius:"50%",background:c.dotColor}}/>
-                    <span style={{fontSize:"11px",color:c.labelColor,fontWeight:600}}>{c.label}</span>
-                  </div>
-                  <h3 style={{fontFamily:"var(--font-playfair),serif",fontSize:"21px",fontWeight:700,color:"#1A1A2E",marginBottom:"11px",letterSpacing:"-0.024em",lineHeight:1.2}}>{c.h}</h3>
-                  <p style={{fontSize:"13.5px",color:"var(--muted)",lineHeight:1.75,fontWeight:300,maxWidth:"300px"}}>{c.p}</p>
-                </div>
-              </Reveal>
             ))}
+          </div>
+          <Reveal stagger className="facts">
+            {[
+              {t:"Erinnerungen von selbst",d:"24 Stunden und 2 Stunden vorher bekommt jeder Gast eine Nachricht. Wer nicht kann, sagt ab, statt nicht zu kommen."},
+              {t:"Eigene +43 WhatsApp-Nummer",d:"Fertig eingerichtet, nur für Reservierungen. Dein privates Handy bleibt am Sonntagabend still."},
+              {t:"Transparente KI nach EU AI Act",d:"Deine Gäste erfahren immer, dass sie mit einer KI sprechen. Was sie darf und wo ein Mensch entscheidet, steht offen auf der Seite zur KI-Transparenz."},
+            ].map((f,i)=>(
+              <div key={i} data-rv className="fact">
+                <strong>{f.t}</strong>
+                <p className="muted">{f.d}{i === 2 && <> <a href="/ki-transparenz" style={{color:"var(--orange)",textDecoration:"none",borderBottom:"1px solid var(--orange-a28)"}}>Mehr dazu</a></>}</p>
+              </div>
+            ))}
+          </Reveal>
+        </div>
+      </section>
+
+      {/* ===== GRUENDER ===== */}
+      <section id="gruender" className="dark on-dark">
+        <div className="founder">
+          <div className="founder-photo">
+            <Drift py={40} style={{position:"absolute",inset:0}}>
+              <img src="/Michael_Kleinlercher.jpg" width={1133} height={1556} loading="lazy" decoding="async" alt="Michael Kleinlercher, Gründer von Butlery"/>
+            </Drift>
+          </div>
+          <div className="founder-copy">
+            <Reveal stagger>
+              <span data-rv className="pill pill-orange"><i/>Gebaut in Osttirol</span>
+              <h2 data-rv className="h2" style={{marginTop:"22px"}}>Ich bin Michael.<br/>Bei mir landest du nicht im Callcenter.</h2>
+              <p data-rv className="body" style={{marginTop:"26px"}}>
+                19 Jahre, aufgewachsen in St. Veit im Defereggental, Unternehmer seit meinem 18. Geburtstag und nebenbei im letzten Lehrjahr. Vor Butlery habe ich eine Terminbuchung für Friseure gebaut und dabei gelernt: Eine Buchungsseite allein löst das Problem nicht. Die Leute rufen trotzdem an.
+              </p>
+              <p data-rv className="founder-quote">
+                Ja, ich nutze KI. Sie geht für deine Gäste ans Telefon, während ich <span className="accent">persönlich für dich erreichbar</span> bleibe.
+              </p>
+              <p data-rv className="body">
+                Jedes Pilot-Restaurant richte ich selbst ein: Tische, Öffnungszeiten, WhatsApp-Nummer. Wenn danach etwas nicht passt, rufst du mich an.
+              </p>
+              <a data-rv href="/blog/warum-ich-tablely-gebaut-habe" className="link-arrow" style={{display:"inline-flex",alignItems:"center",gap:"9px",fontSize:"15px",fontWeight:500,color:"var(--orange)",textDecoration:"none",marginTop:"26px"}}>
+                Die ganze Geschichte lesen {arrow}
+              </a>
+              <a data-rv href="https://on.orf.at/video/14326374/tirol-heute-vom-07062026" target="_blank" rel="noopener noreferrer" className="press-item" style={{marginTop:"30px"}}>
+                <span style={{width:"38px",height:"38px",borderRadius:"50%",background:"var(--orange-a12)",display:"inline-flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3.5 2.2l8 4.8-8 4.8z" fill="var(--orange)"/></svg>
+                </span>
+                <span style={{minWidth:0}}>
+                  <span style={{display:"block",fontSize:"14px",fontWeight:600,color:"#fff",marginBottom:"2px"}}>ORF Tirol heute · 7. Juni 2026</span>
+                  <span style={{display:"block",fontSize:"12.5px",color:"var(--white-a62)"}}>Beitrag ansehen auf on.orf.at</span>
+                </span>
+              </a>
+              <p data-rv className="small">
+                Außerdem:{" "}
+                <a href="https://www.tt.com/artikel/30935315/noch-lehrling-und-schon-sein-eigener-chef-19-jaehriger-startet-mit-app-firma-durch" target="_blank" rel="noopener noreferrer" style={{color:"var(--orange)",textDecoration:"none"}}>Tiroler Tageszeitung</a>
+                {" · "}
+                <a href="https://top.tirol/news/reservierungen-besser-im-blick" target="_blank" rel="noopener noreferrer" style={{color:"var(--orange)",textDecoration:"none"}}>top.tirol</a>
+                {" · "}
+                <a href="/presse" style={{color:"var(--white-a62)",textDecoration:"underline"}}>alle Beiträge</a>
+              </p>
+            </Reveal>
           </div>
         </div>
       </section>
 
-      {/* Die Sektion "Vom Gast direkt ins Dashboard" bestand nur aus
-          mac_iohon.png — dem alten Dashboard auf einem Mac. Mit dem Umbau ist
-          das Bild ungueltig, und die Aussage traegt jetzt die Screenshot-
-          Sektion oben. Ersatzlos entfernt. */}
-
-      {/* ===== DEMO HIGHLIGHT ===== */}
-      <section style={{background:"var(--dark)",padding:"120px 32px",position:"relative",overflow:"hidden"}}>
-        <div className="demo-split" style={{maxWidth:"1080px",margin:"0 auto",display:"grid",gridTemplateColumns:"1fr 1fr",gap:"72px",alignItems:"center",position:"relative",zIndex:1}}>
-          <Reveal>
-            <div>
-              <div style={{display:"inline-flex",alignItems:"center",gap:"8px",background:"rgba(255,92,53,.1)",borderRadius:"100px",padding:"7px 16px",marginBottom:"24px"}}>
-                <div style={{width:"6px",height:"6px",borderRadius:"50%",background:"#FF5C35"}}/>
-                <span style={{fontSize:"12px",color:"#FF5C35",fontWeight:600}}>Live Demo · keine Anmeldung nötig</span>
+      {/* ===== ZAHLEN ===== */}
+      <section className="sec">
+        <div className="wrap">
+          <Reveal className="sec-head center"><h2 className="h2">Was du davon hast.</h2></Reveal>
+          <Reveal stagger className="numbers">
+            {[
+              {v:<CountUp end={60} prefix="-" suffix="%"/>,l:"weniger leere Tische, weil jeder Gast rechtzeitig erinnert wird"},
+              {v:<CountUp end={2} suffix="h" duration={900}/>,l:"am Tag, die nicht mehr fürs Telefon draufgehen"},
+              {v:<CountUp end={24} suffix="/7"/>,l:"nimmt Butlery Reservierungen an, auch wenn du schläfst"},
+            ].map((n,i)=>(
+              <div key={i} data-rv className="number">
+                <div className="number-v">{n.v}</div>
+                <p className="muted">{n.l}</p>
               </div>
-              <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(30px,4vw,46px)",fontWeight:700,color:"#FFFFFF",letterSpacing:"-0.03em",lineHeight:1.1,marginBottom:"20px"}}>
-                In <span style={{color:"#FF5C35"}}>30 Sekunden</span> weißt du, ob das etwas für dich ist.
-              </h2>
-              <p style={{color:"rgba(255,255,255,.6)",fontSize:"16px",lineHeight:1.8,fontWeight:300,marginBottom:"32px"}}>
-                Buch dir selbst einen Tisch, so wie es dein Gast tun würde. Danach siehst du zu, wie die Reservierung im Dashboard auftaucht. Ohne Konto, ohne E-Mail-Adresse.
-              </p>
-              <a href="/demo" className="btn-hover-primary link-arrow" style={{display:"inline-flex",alignItems:"center",gap:"10px",background:"#FF5C35",color:"#fff",padding:"16px 32px",borderRadius:"100px",fontSize:"16px",fontWeight:500,textDecoration:"none"}}>
-                Demo jetzt starten
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M3.5 8h9M8.5 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
-              </a>
-            </div>
+            ))}
           </Reveal>
-
-          {/* Hier stand ein Screenshot des alten Dashboards. Statt eines
-              veralteten Bildes steht jetzt das, was in der Demo wirklich
-              passiert — als Ablauf, nicht als Behauptung. */}
-          <Reveal delay={120}>
-            <div style={{border:"1px solid rgba(255,255,255,.1)",borderRadius:"16px",padding:"28px 30px"}}>
-              {[
-                {t:"Du buchst als Gast",d:"Auf der echten Buchungsseite eines Demo-Restaurants: Datum, Uhrzeit, Personenzahl."},
-                {t:"Butlery sucht den Tisch",d:"Passende Größe, freier Zeitraum, bei Bedarf zwei Tische zusammengeschoben."},
-                {t:"Die Reservierung steht da",d:"Sekunden später im Dashboard, mit Tisch, Buchungsweg und allem, was der Gast dazugeschrieben hat."},
-              ].map((s,i,arr)=>(
-                <div key={i} style={{display:"flex",gap:"14px",alignItems:"flex-start",padding:"14px 0",borderBottom:i<arr.length-1?"1px solid rgba(255,255,255,.08)":"none"}}>
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" style={{flexShrink:0,marginTop:"3px"}} aria-hidden="true"><path d="M2.5 8.5l3.5 3.5 7.5-8" stroke="#FF5C35" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                  <div>
-                    <div style={{fontSize:"15px",fontWeight:600,color:"#FFFFFF",marginBottom:"3px"}}>{s.t}</div>
-                    <p style={{fontSize:"13.5px",color:"rgba(255,255,255,.62)",lineHeight:1.7}}>{s.d}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </Reveal>
-        </div>
-      </section>
-
-      {/* ===== NUMBERS ===== */}
-      <section style={{background:"var(--paper)",padding:"130px 32px"}}>
-        <div style={{maxWidth:"1080px",margin:"0 auto"}}>
-          <Reveal>
-            <div style={{textAlign:"center",marginBottom:"60px"}}>
-              <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(30px,4vw,44px)",fontWeight:700,color:"var(--dark)",letterSpacing:"-0.03em"}}>Was du davon hast.</h2>
-            </div>
-          </Reveal>
-          <Reveal delay={100}>
-            <div className="numbers-grid" style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",background:"var(--dark)",borderRadius:"24px",overflow:"hidden"}}>
-              {[
-                {v:<CountUp end={60} prefix="-" suffix="%"/>,l:"weniger leere Tische, weil jeder Gast rechtzeitig erinnert wird"},
-                {v:<CountUp end={2} suffix="h" duration={900}/>,l:"am Tag, die nicht mehr fürs Telefon draufgehen"},
-                {v:<CountUp end={24} suffix="/7"/>,l:"nimmt Butlery Reservierungen an, auch wenn du schläfst"},
-              ].map((n,i)=>(
-                <div key={i} className="number-item" style={{padding:"52px 32px",textAlign:"center",borderRight:i<2?"1px solid rgba(255,255,255,.08)":"none"}}>
-                  <div style={{fontFamily:"var(--font-playfair),serif",fontSize:"56px",fontWeight:700,color:"var(--orange)",letterSpacing:"-0.035em",marginBottom:"12px"}}>{n.v}</div>
-                  <div style={{fontSize:"14px",color:"rgba(255,255,255,.5)",fontWeight:300,lineHeight:1.55,maxWidth:"230px",margin:"0 auto"}}>{n.l}</div>
-                </div>
-              ))}
-            </div>
-          </Reveal>
-          {/* Die drei Werte sind Zielgroessen, keine gemessenen Ergebnisse —
-              bei drei Pilotbetrieben gibt es noch keine eigene Statistik. Das
-              offen hinzuschreiben kostet weniger Vertrauen als die Zahl ohne
-              Herkunft stehen zu lassen. */}
           <Reveal delay={160}>
-            <p style={{fontSize:"13px",color:"var(--muted)",lineHeight:1.7,textAlign:"center",maxWidth:"620px",margin:"22px auto 0"}}>
+            <p className="small muted numbers-note">
               Das sind Richtwerte aus der Praxis, keine Garantie. Butlery startet gerade mit den ersten Betrieben. Sobald ich eigene Zahlen aus dem Pilotprogramm habe, stehen sie hier, auch wenn sie niedriger ausfallen.
             </p>
           </Reveal>
         </div>
       </section>
 
-      {/* ===== GRÜNDER ===== */}
-      <section id="gruender" style={{background:"var(--paper-alt)",padding:"130px 32px"}}>
-        <div className="founder-grid" style={{maxWidth:"1080px",margin:"0 auto",display:"grid",gridTemplateColumns:"1fr 1fr",gap:"80px",alignItems:"center"}}>
-          <Reveal>
-            <div>
-              <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(30px,4vw,44px)",fontWeight:700,color:"var(--dark)",letterSpacing:"-0.03em",lineHeight:1.1,marginBottom:"24px"}}>
-                Der Mensch hinter Butlery.
-              </h2>
-              <p style={{color:"var(--muted)",fontSize:"16.5px",lineHeight:1.85,fontWeight:300,marginBottom:"16px"}}>
-                Ich bin Michael Kleinlercher, 19, aufgewachsen in St. Veit im Defereggental in Osttirol. An meinem 18. Geburtstag habe ich mein Unternehmen angemeldet: Michael Kleinlercher e.U. Nebenbei stecke ich bis heute in der Lehre, aktuell im letzten Lehrjahr.
-              </p>
-              <p style={{color:"var(--muted)",fontSize:"16.5px",lineHeight:1.85,fontWeight:300,marginBottom:"28px"}}>
-                Vor Butlery habe ich Slotly gebaut, eine Terminbuchung für Friseure. Dort habe ich gelernt, dass eine Buchungsseite allein das Problem nicht löst. Die Leute rufen trotzdem an. In der Gastronomie ist es dasselbe, nur läutet es immer genau dann, wenn niemand Zeit hat.
-              </p>
-
-              <p style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(20px,2.6vw,25px)",fontWeight:700,color:"var(--dark)",letterSpacing:"-0.024em",lineHeight:1.45,marginBottom:"16px"}}>
-                Ja, ich nutze KI. Sie geht für deine Gäste ans Telefon, während ich <span style={{color:"var(--orange)"}}>persönlich für dich erreichbar</span> bleibe.
-              </p>
-              <p style={{color:"var(--muted)",fontSize:"16.5px",lineHeight:1.85,fontWeight:300,marginBottom:"30px"}}>
-                Jedes Pilot-Restaurant richte ich selbst ein. Ich komme vorbei, wir legen die Tische an und stellen die Öffnungszeiten ein. Und wenn danach etwas nicht passt, rufst du mich an. Nicht ein Callcenter.
-              </p>
-
-              <a href="/blog/warum-ich-tablely-gebaut-habe" className="link-arrow" style={{display:"inline-flex",alignItems:"center",gap:"9px",fontSize:"15px",fontWeight:500,color:"var(--orange)",textDecoration:"none",marginBottom:"36px"}}>
-                Die ganze Geschichte lesen
-                <svg width="15" height="15" viewBox="0 0 15 15" fill="none" aria-hidden="true"><path d="M3.5 7.5h8M8 4l3.5 3.5L8 11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
-              </a>
-
-              {/* Presse — dezente Zeile plus verlinkte ORF-Vorschau (kein iframe). */}
-              <div style={{paddingTop:"26px",borderTop:"1px solid var(--border)"}}>
-                <div style={{fontSize:"13px",color:"var(--muted)",marginBottom:"14px"}}>Über Butlery berichtet</div>
-                <a href="https://on.orf.at/video/14326374/tirol-heute-vom-07062026" target="_blank" rel="noopener noreferrer"
-                  style={{display:"flex",alignItems:"center",gap:"14px",padding:"14px 16px",background:"var(--paper)",border:"1px solid var(--border)",borderRadius:"14px",textDecoration:"none",marginBottom:"14px"}}>
-                  <div style={{width:"38px",height:"38px",borderRadius:"50%",background:"rgba(255,92,53,.1)",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3.5 2.2l8 4.8-8 4.8z" fill="var(--orange)"/></svg>
-                  </div>
-                  <div style={{minWidth:0}}>
-                    <div style={{fontSize:"14px",fontWeight:600,color:"var(--dark)",marginBottom:"2px"}}>ORF Tirol heute · 7. Juni 2026</div>
-                    <div style={{fontSize:"12.5px",color:"var(--muted)"}}>Beitrag ansehen auf on.orf.at</div>
-                  </div>
-                </a>
-                <div style={{fontSize:"13px",color:"var(--muted)",lineHeight:1.7}}>
-                  Außerdem:{" "}
-                  <a href="https://www.tt.com/artikel/30935315/noch-lehrling-und-schon-sein-eigener-chef-19-jaehriger-startet-mit-app-firma-durch" target="_blank" rel="noopener noreferrer" style={{color:"var(--orange)",textDecoration:"none"}}>Tiroler Tageszeitung</a>
-                  {" · "}
-                  <a href="https://top.tirol/news/reservierungen-besser-im-blick" target="_blank" rel="noopener noreferrer" style={{color:"var(--orange)",textDecoration:"none"}}>top.tirol</a>
-                  {" · "}
-                  <a href="/presse" style={{color:"var(--muted)",textDecoration:"underline"}}>alle Beiträge</a>
-                </div>
-              </div>
+      {/* ===== PILOT + CTA ===== */}
+      <section id="cta" className="sec dark on-dark">
+        <div className="wrap" style={{maxWidth:"860px",textAlign:"center"}}>
+          <Reveal stagger>
+            <span data-rv className="pill pill-orange"><i/>{offer.sectionBadge}</span>
+            <h2 data-rv className="h2 h2-xl" style={{marginTop:"26px"}}>{offer.ctaHead1}<br/><span className="accent">{offer.ctaHead2}</span></h2>
+            <p data-rv className="lead" style={{maxWidth:"600px",margin:"26px auto 32px"}}>{offer.sectionBody}</p>
+            <div data-rv className="chips" style={{marginBottom:"40px"}}>
+              {offer.bullets.map((t,i)=>(
+                <span key={i} className="chip"><i>{tick}</i>{t}</span>
+              ))}
             </div>
-          </Reveal>
-
-          <Reveal delay={120}>
-            {/* Porträt gross, Arbeitsfoto kleiner versetzt darunter — keine Karten. */}
-            <div className="founder-photos" style={{position:"relative",paddingBottom:"96px"}}>
-              <img
-                src="/Michael_Kleinlercher.jpg"
-                width={1133}
-                height={1556}
-                loading="lazy"
-                decoding="async"
-                alt="Michael Kleinlercher, Gründer von Butlery"
-                style={{width:"100%",height:"auto",borderRadius:"18px",display:"block",boxShadow:"0 24px 60px rgba(26,26,46,.14)"}}
-              />
-              <img
-                src="/computer.jpg"
-                width={1170}
-                height={874}
-                loading="lazy"
-                decoding="async"
-                alt="Michael Kleinlercher beim Programmieren von Butlery"
-                /* height:auto ist hier PFLICHT, nicht Kosmetik. Die Attribute
-                   width/height oben stehen gegen Layout-Shift und wirken als
-                   Praesentations-Hinweis: ohne height:auto gewinnt height={874}
-                   gegen die CSS-Breite von 62% und zieht das Querformat auf
-                   874px Hoehe. Wer hier ein Bild mit fixen Attributen einsetzt,
-                   muss height:auto immer mitschreiben (das Portraet darueber
-                   hat es, deshalb steht nur dieses eine falsch). */
-                style={{
-                  position:"absolute",right:"-10px",bottom:0,width:"62%",height:"auto",
-                  borderRadius:"14px",display:"block",
-                  border:"7px solid var(--paper-alt)",
-                  boxShadow:"0 18px 44px rgba(26,26,46,.18)",
-                }}
-              />
+            <div data-rv>
+              <button onClick={()=>setShowModal(true)} className="btn btn-primary btn-lg" style={{padding:"18px 42px"}}>{offer.cta}</button>
+              <p className="small" style={{marginTop:"16px"}}>Keine Kreditkarte. Keine Einrichtungsgebühr. Monatlich kündbar. Alle Funktionen außer KI Telefon, die ist noch in Arbeit.</p>
             </div>
           </Reveal>
         </div>
-      </section>
-
-      {/* ===== WARUM Butlery ===== */}
-      <section style={{background:"var(--paper)",padding:"120px 32px"}}>
-        <div style={{maxWidth:"960px",margin:"0 auto"}}>
-          <Reveal>
-            <div style={{marginBottom:"18px"}}>
-              <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(30px,4vw,44px)",fontWeight:700,color:"var(--dark)",letterSpacing:"-0.03em",lineHeight:1.1,marginBottom:"16px"}}>
-                Warum Butlery.
-              </h2>
-              <p style={{color:"var(--muted)",fontSize:"17px",lineHeight:1.8,fontWeight:300,maxWidth:"560px"}}>
-                Vier Dinge, die du bei anderen Reservierungssystemen so nicht bekommst.
-              </p>
-            </div>
-          </Reveal>
-
-          {[
-            {
-              t:"Alle drei Wege in einem System",
-              d:<>WhatsApp-KI, Telefon-KI und Online-Buchung laufen bei Butlery zusammen. Butlery ist der einzige Anbieter in Österreich, der alle drei Wege vereint. Du musst deinen Gästen also nicht vorschreiben, wie sie reservieren: geschrieben, angerufen oder online geklickt, alles landet in derselben Liste.</>,
-            },
-            {
-              t:"Eingerichtet vom Gründer, nicht vom Ticketsystem",
-              d:<>Ich richte jedes Restaurant persönlich ein: Tische, Tischgruppen, Öffnungszeiten, WhatsApp-Nummer. Wenn danach etwas nicht passt, schreibst du nicht an eine Support-Adresse in einem anderen Land, sondern an mich. Keine Warteschleife, keine Ticketnummer, kein Chatbot im Hilfecenter.</>,
-            },
-            {
-              t:"Aus der Region, für die Region",
-              d:<>Ich komme aus Osttirol und baue Butlery für die Gastronomie, die ich selbst kenne. Die KI grüßt mit Grüß Gott statt mit Hallo und kommt damit zurecht, dass ein Gast Samstag abends auf vier schreibt statt ein Datum und eine Uhrzeit.</>,
-            },
-            {
-              t:"Transparente KI nach EU AI Act",
-              d:<>Deine Gäste erfahren immer, dass sie mit einer KI sprechen: in der ersten WhatsApp-Nachricht und in der Begrüßung am Telefon. Was die KI macht, wo sie bewusst aufhört und wo ein Mensch entscheidet, steht offen auf der Seite zur <a href="/ki-transparenz" style={{color:"var(--orange)",textDecoration:"none",borderBottom:"1px solid rgba(255,92,53,.35)"}}>KI-Transparenz</a>.</>,
-            },
-          ].map((row,i,arr)=>(
-            <Reveal key={i} delay={60+i*60}>
-              <div className="why-row" style={{
-                display:"grid",gridTemplateColumns:"minmax(0,.85fr) minmax(0,1.15fr)",gap:"48px",
-                padding:"34px 0",borderTop:"1px solid var(--border)",
-                borderBottom:i===arr.length-1?"1px solid var(--border)":"none",
-              }}>
-                <h3 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(19px,2.2vw,23px)",fontWeight:700,color:"var(--dark)",letterSpacing:"-0.022em",lineHeight:1.3}}>
-                  {row.t}
-                </h3>
-                <p style={{color:"var(--muted)",fontSize:"16px",lineHeight:1.85,fontWeight:300}}>
-                  {row.d}
-                </p>
-              </div>
-            </Reveal>
-          ))}
-        </div>
-      </section>
-
-      {/* ===== PILOTPROGRAMM OSTTIROL ===== */}
-      <section style={{background:"var(--paper-alt)",padding:"130px 32px"}}>
-        <div style={{maxWidth:"880px",margin:"0 auto"}}>
-          <Reveal>
-            <div style={{background:"var(--dark)",borderRadius:"28px",padding:"clamp(40px,6vw,64px)",position:"relative",overflow:"hidden",textAlign:"center"}}>
-              <div style={{position:"relative"}}>
-                <div style={{display:"inline-flex",alignItems:"center",gap:"7px",background:"rgba(255,92,53,.1)",borderRadius:"100px",padding:"6px 15px",marginBottom:"24px"}}>
-                  <div style={{width:"6px",height:"6px",borderRadius:"50%",background:"#FF5C35",flexShrink:0}}/>
-                  <span style={{fontSize:"12px",color:"#FF5C35",fontWeight:600}}>{offer.sectionBadge}</span>
-                </div>
-                <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(30px,4.5vw,46px)",fontWeight:700,color:"#FFFFFF",letterSpacing:"-0.03em",lineHeight:1.1,marginBottom:"20px"}}>
-                  {offer.sectionHead1}<br/><span style={{color:"#FF5C35"}}>{offer.sectionHead2}</span>
-                </h2>
-                <p style={{color:"rgba(255,255,255,.62)",fontSize:"16px",lineHeight:1.8,fontWeight:400,maxWidth:"560px",margin:"0 auto 34px"}}>
-                  {offer.sectionBody}
-                </p>
-                <div style={{display:"flex",flexWrap:"wrap",gap:"12px",justifyContent:"center",marginBottom:"38px"}}>
-                  {offer.bullets.map((t,i)=>(
-                    <div key={i} style={{display:"inline-flex",alignItems:"center",gap:"9px",background:"rgba(255,255,255,.04)",border:"1px solid rgba(255,255,255,.09)",borderRadius:"100px",padding:"10px 18px"}}>
-                      <div style={{width:"18px",height:"18px",borderRadius:"50%",background:"rgba(255,92,53,.15)",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-                        <svg width="9" height="9" viewBox="0 0 10 10" fill="none"><path d="M1.5 5l2.5 2.5 4.5-4.5" stroke="#FF5C35" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                      </div>
-                      <span style={{fontSize:"13.5px",color:"rgba(255,255,255,.85)",fontWeight:500}}>{t}</span>
-                    </div>
-                  ))}
-                </div>
-                <a href="mailto:michael@tablely.at?subject=Pilotprogramm%20Osttirol%20%E2%80%94%20Platz%20sichern" className="btn-hover-primary link-arrow" style={{display:"inline-flex",alignItems:"center",gap:"10px",background:"#FF5C35",color:"#fff",padding:"16px 34px",borderRadius:"100px",fontSize:"16px",fontWeight:500,textDecoration:"none"}}>
-                  {offer.cta}
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M3.5 8h9M8.5 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                </a>
-              </div>
-            </div>
-          </Reveal>
-        </div>
-      </section>
-
-      {/* ===== FINAL CTA ===== */}
-      <section id="cta" style={{background:"var(--dark)",padding:"140px 24px",position:"relative",overflow:"hidden"}}>
-        <Reveal>
-          <div style={{maxWidth:"680px",margin:"0 auto",textAlign:"center",position:"relative"}}>
-            <div style={{display:"inline-flex",alignItems:"center",gap:"7px",background:"rgba(255,92,53,.1)",borderRadius:"100px",padding:"6px 15px",marginBottom:"26px"}}>
-              <div style={{width:"6px",height:"6px",borderRadius:"50%",background:"#FF5C35",flexShrink:0}}/>
-              <span style={{fontSize:"12px",color:"#FF5C35",fontWeight:600}}>{offer.ctaBadge}</span>
-            </div>
-            <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(36px,6vw,58px)",fontWeight:700,color:"#FFFFFF",letterSpacing:"-0.035em",lineHeight:1.06,marginBottom:"20px"}}>
-              {offer.ctaHead1}<br/><span style={{color:"#FF5C35"}}>{offer.ctaHead2}</span>
-            </h2>
-            <p style={{color:"rgba(255,255,255,.62)",fontSize:"16px",lineHeight:1.8,fontWeight:400,marginBottom:"28px",maxWidth:"540px",marginLeft:"auto",marginRight:"auto"}}>
-              {offer.ctaBody}
-            </p>
-            <div style={{display:"flex",flexWrap:"wrap",gap:"8px",justifyContent:"center",marginBottom:"38px"}}>
-              {["Eigene Buchungsseite","WhatsApp KI","Erinnerungen","Dashboard","Tischkarte","Walk-in Assistent","KI Telefon (bald)"].map((f,i)=>{
-                const isDev=f.includes("bald");
-                return (
-                <div key={i} style={{fontSize:"12px",fontWeight:500,padding:"7px 15px",borderRadius:"100px",background:isDev?"rgba(255,255,255,.06)":"rgba(255,92,53,.1)",color:isDev?"rgba(255,255,255,.62)":"#FF5C35"}}>{f}</div>
-              );})}
-            </div>
-            <button onClick={()=>setShowModal(true)} className="btn-hover-primary" style={{background:"#FF5C35",color:"#fff",border:"none",padding:"17px 40px",borderRadius:"100px",fontSize:"16px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",marginBottom:"16px"}}>
-              {offer.cta}
-            </button>
-            <p style={{fontSize:"12px",color:"rgba(255,255,255,.62)"}}>Keine Kreditkarte. Keine Einrichtungsgebühr. Monatlich kündbar.</p>
-          </div>
-        </Reveal>
       </section>
 
       {/* ===== FOOTER ===== */}
-      <footer style={{padding:"36px 32px",borderTop:"1px solid var(--border)",background:"var(--paper)"}}>
-        <div style={{maxWidth:"1080px",margin:"0 auto",display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:"16px"}}>
-          <img src="/butlery-logo-dunkel.png" width={1416} height={496} loading="lazy" decoding="async" alt="Butlery" style={{height:"22px",width:"auto",display:"block"}}/>
-          <div style={{display:"flex",gap:"22px",flexWrap:"wrap"}}>
-            {[["Blog","/blog"],["Presse","/presse"],["KI-Transparenz","/ki-transparenz"],["Impressum","/impressum"],["Datenschutz","/datenschutz"],["AGB","/agb"]].map(([l,h])=>(
-              <a key={h} href={h} className="nav-link" style={{fontSize:"12.5px",color:"var(--muted)",textDecoration:"none"}}>{l}</a>
-            ))}
-            {/* Die Einwilligung muss so leicht widerrufbar sein, wie sie erteilt
-                wurde. Ohne diesen Einstieg gaebe es nach dem ersten Klick keinen
-                Weg zurueck — der Banner kommt dann nie wieder. */}
-            <button onClick={openCookieSettings} className="nav-link" style={{fontSize:"12.5px",color:"var(--muted)",background:"transparent",border:"none",padding:0,cursor:"pointer",fontFamily:"inherit"}}>
-              Cookie-Einstellungen
-            </button>
-          </div>
-          <p style={{fontSize:"12.5px",color:"var(--muted)"}}>© 2026 Butlery · Michael Kleinlercher e.U.</p>
+      {/* ===== KONTAKT (direkte Wege + Formular, Styles aus site.css) ===== */}
+      <section id="kontakt" className="sec alt">
+        <div className="wrap">
+          <Reveal><ContactSection/></Reveal>
         </div>
-        {/* Die Beruhigung zum Namenswechsel steht hier statt im Hero: wer sie
-            sucht, findet sie — wer nur buchen will, wird nicht aufgehalten. */}
-        <div style={{maxWidth:"1080px",margin:"18px auto 0",paddingTop:"16px",borderTop:"1px solid var(--border)"}}>
-          <p style={{fontSize:"12.5px",color:"var(--muted)",lineHeight:1.7}}>
-            Tablely heißt jetzt Butlery. Gleicher Gründer, gleiche Software: deine Zugangsdaten, deine Reservierungen und deine Buchungsseite bleiben unverändert. tablely.at leitet weiterhin hierher.
-          </p>
+      </section>
+
+      <footer className="footer">
+        <div className="wrap">
+          <div className="footer-row">
+            <img src="/butlery-logo-dunkel.png" width={1416} height={496} loading="lazy" decoding="async" alt="Butlery" style={{height:"22px",width:"auto",display:"block"}}/>
+            <div className="footer-links">
+              {[["Preise","/pricing"],["Blog","/blog"],["Presse","/presse"],["KI-Transparenz","/ki-transparenz"],["Impressum","/impressum"],["Datenschutz","/datenschutz"],["AGB","/agb"]].map(([l,h])=>(
+                <a key={h} href={h}>{l}</a>
+              ))}
+              <button onClick={openCookieSettings}>Cookie-Einstellungen</button>
+            </div>
+            <p className="small muted">© 2026 Butlery · Michael Kleinlercher e.U.</p>
+          </div>
+          <div style={{marginTop:"18px",paddingTop:"16px",borderTop:"1px solid var(--border)"}}>
+            <p className="small muted">
+              Tablely heißt jetzt Butlery. Gleicher Gründer, gleiche Software: deine Zugangsdaten, deine Reservierungen und deine Buchungsseite bleiben unverändert. tablely.at leitet weiterhin hierher.
+            </p>
+          </div>
         </div>
       </footer>
+
+      <StickyCta visible={stickyOn && !showModal && !showPilot} label={heroCta} onRegister={()=>setShowModal(true)}/>
 
       {showModal && <RegisterModal pilot={pilot} onClose={()=>setShowModal(false)}/>}
       {showPilot && !showModal && !pilot.loading && (
@@ -1652,8 +1605,6 @@ export default function Home() {
           onRegister={()=>{ dismissPilot(); setShowModal(true); }}
         />
       )}
-      {/* Der Cookie-Banner steht jetzt im Root-Layout und gilt fuer alle
-          Seiten — hier stand er vorher doppelt gemoppelt nur fuer die Landing. */}
-    </>
+    </div>
   );
 }

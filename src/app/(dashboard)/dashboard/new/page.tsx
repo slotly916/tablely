@@ -1,42 +1,46 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
+import Toast, { useToast, errorText } from "@/components/Toast";
+import DashboardShell from "@/components/DashboardShell";
+import { Btn, Field, Icon, persons, todayLocal } from "@/components/DashboardUi";
+import { isTableOccupied, suggestTables, capacityOf, tableNames, minutesToTime, timeToMinutes, type AvailReservation } from "@/lib/tables";
 
 type Table = {
   id: string;
   name: string;
   capacity: number;
+  combinable_with?: string[] | null;
+  is_outdoor?: boolean | null;
 };
 
 export default function NewReservation() {
   const router = useRouter();
   const [restaurantId, setRestaurantId] = useState("");
+  const [restaurantName, setRestaurantName] = useState("");
+  const [restaurantSlug, setRestaurantSlug] = useState("");
+  const [stayDuration, setStayDuration] = useState(150);
+  const [largeThreshold, setLargeThreshold] = useState(15);
   const [tables, setTables] = useState<Table[]>([]);
+  const [reservations, setReservations] = useState<AvailReservation[]>([]);
+  const [tablesLoaded, setTablesLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
-  const dark = false;
+  const { toast, showError, closeToast } = useToast();
 
   const [guestName, setGuestName] = useState("");
   const [guestPhone, setGuestPhone] = useState("");
   const [guestEmail, setGuestEmail] = useState("");
   const [partySize, setPartySize] = useState("2");
-  const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
+  const [date, setDate] = useState(todayLocal());
   const [time, setTime] = useState("19:00");
-  const [tableIds, setTableIds] = useState<string[]>([]);
-  const [channel, setChannel] = useState("online");
+  // null = Vorschlag verwenden, sonst eigene Auswahl (auch leer).
+  const [tableChoice, setTableChoice] = useState<string[] | null>(null);
+  const [channel, setChannel] = useState("phone");
   const [notes, setNotes] = useState("");
   const [error, setError] = useState("");
-
-  const bg = dark ? "#0F0F14" : "#F5F0EB";
-  const surface = dark ? "rgba(255,255,255,0.04)" : "#fff";
-  const border = dark ? "rgba(255,255,255,0.08)" : "#EDE8E3";
-  const text = dark ? "#FFFAF5" : "#1A1A2E";
-  const muted = dark ? "rgba(255,255,255,0.3)" : "#6B6B80";
-  const inputBg = dark ? "rgba(255,255,255,0.05)" : "#fff";
-  const inputBorder = dark ? "rgba(255,255,255,0.1)" : "#EDE8E3";
-
-  useEffect(() => { loadData(); }, []);
+  const [saved, setSaved] = useState<{ name: string; tables: string } | null>(null);
 
   async function loadData() {
     const supabase = createClient();
@@ -65,12 +69,17 @@ export default function NewReservation() {
     if (!rest) { router.push("/onboarding"); return; }
 
     setRestaurantId(rest.id);
+    setRestaurantName(rest.name || "");
+    setRestaurantSlug(rest.slug || "");
+    setStayDuration(rest.stay_duration || 150);
+    setLargeThreshold(rest.large_group_threshold || 15);
 
     const { data: tbls, error: tblErr } = await supabase
       .from("tables").select("*").eq("restaurant_id", rest.id).order("name");
     if (tblErr) {
       console.error("Tische laden fehlgeschlagen:", tblErr);
-      setError("Die Tische konnten nicht geladen werden — du kannst trotzdem ohne Tischzuweisung speichern." + (tblErr.message ? ` (${tblErr.message})` : ""));
+      setTablesLoaded(true);
+      setError("Die Tische konnten nicht geladen werden. Du kannst trotzdem ohne Tischzuweisung speichern." + (tblErr.message ? ` (${tblErr.message})` : ""));
       return;
     }
     if (tbls) {
@@ -81,11 +90,38 @@ export default function NewReservation() {
       });
     }
     setTables(tbls || []);
+    setTablesLoaded(true);
 
+    // Aktive Reservierungen ab heute, nur fuer die Verfuegbarkeitsanzeige.
+    // Ein Fehler hier blockiert nichts, dann fehlt nur der Hinweis "belegt".
+    const { data: res, error: resErr } = await supabase
+      .from("reservations")
+      .select("id, date, time, status, channel, party_size, table_id, table_ids")
+      .eq("restaurant_id", rest.id)
+      .gte("date", todayLocal())
+      .neq("status", "cancelled");
+    if (resErr) {
+      console.error("Reservierungen laden fehlgeschlagen:", resErr);
+      showError(errorText("Die Belegung konnte nicht geladen werden. Tische werden ohne Verfügbarkeit angezeigt.", resErr));
+    }
+    setReservations((res || []) as AvailReservation[]);
   }
 
+  // Einmal beim Start laden. loadData haengt nur an router/showError, die stabil sind.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { loadData(); }, []);
+
+  const party = parseInt(partySize) || 0;
+  const isLarge = party >= largeThreshold;
+  const suggestion = useMemo(
+    () => (!isLarge && date && time ? suggestTables(tables, reservations, date, time, party, stayDuration) : null),
+    [isLarge, tables, reservations, date, time, party, stayDuration]
+  );
+  const tableIds = tableChoice ?? (suggestion ? suggestion.tables.map(t => t.id) : []);
+  const selectedCapacity = capacityOf(tables.filter(t => tableIds.includes(t.id)));
+
   async function handleSubmit() {
-    if (!guestName || !date || !time || !partySize) {
+    if (!guestName.trim() || !date || !time || !partySize) {
       setError("Bitte Name, Datum, Uhrzeit und Personenzahl ausfüllen.");
       return;
     }
@@ -97,228 +133,182 @@ export default function NewReservation() {
     setError("");
 
     const supabase = createClient();
-    const { error: err } = await supabase.from("reservations").insert([{
+    const { data: inserted, error: err } = await supabase.from("reservations").insert([{
       restaurant_id: restaurantId,
       table_id: tableIds[0] || null,
       table_ids: tableIds,
-      guest_name: guestName,
+      guest_name: guestName.trim(),
       guest_phone: guestPhone || null,
       guest_email: guestEmail || null,
-      party_size: parseInt(partySize),
+      party_size: party,
       date,
       time,
       channel,
       notes: notes || null,
-      status: "confirmed",
-    }]);
+      // Grossgruppen laufen wie ueberall sonst als Anfrage.
+      status: isLarge ? "pending" : "confirmed",
+    }]).select("id, date, time, status, channel, party_size, table_id, table_ids");
 
     if (err) {
-      setError("Fehler beim Speichern: " + err.message);
+      console.error("Reservierung speichern fehlgeschlagen:", err);
+      setError(errorText("Die Reservierung konnte nicht gespeichert werden. Deine Eingaben bleiben erhalten.", err));
       setLoading(false);
       return;
     }
 
-    router.push("/dashboard");
+    if (inserted) setReservations(prev => [...prev, ...(inserted as AvailReservation[])]);
+    setSaved({ name: guestName.trim(), tables: tableNames(tableIds, tables) });
+    setGuestName("");
+    setGuestPhone("");
+    setGuestEmail("");
+    setNotes("");
+    setTableChoice(null);
+    setLoading(false);
   }
 
-  const inputStyle: React.CSSProperties = {
-    width: "100%",
-    padding: "11px 14px",
-    background: inputBg,
-    border: `1px solid ${inputBorder}`,
-    borderRadius: "10px",
-    fontSize: "14px",
-    fontFamily: "inherit",
-    color: text,
-    outline: "none",
-    transition: "border-color 0.2s",
-  };
-
-  const labelStyle: React.CSSProperties = {
-    fontSize: "12px",
-    fontWeight: 500,
-    color: muted,
-    marginBottom: "6px",
-    display: "block",
-    textTransform: "uppercase",
-    letterSpacing: "0.5px",
-  };
+  async function handleLogout() {
+    const supabase = createClient();
+    const { error: outErr } = await supabase.auth.signOut();
+    if (outErr) {
+      console.error("Abmelden fehlgeschlagen:", outErr);
+      showError(errorText("Abmelden fehlgeschlagen. Bitte nochmal versuchen.", outErr));
+      return;
+    }
+    router.push("/login");
+  }
 
   return (
-    <div style={{minHeight:"100vh",background:bg,fontFamily:"var(--font-sans)",display:"flex",transition:"background 0.3s"}}>
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&display=swap');
-        * { box-sizing: border-box; }
-        input::placeholder, textarea::placeholder { color: ${muted}; }
-        input:focus, select:focus, textarea:focus { border-color: #FF5C35 !important; }
-        select { appearance: none; -webkit-appearance: none; }
-        .back-btn:hover { color: #FF5C35 !important; }
-        .submit-btn:hover { background: #FF7A5A !important; transform: translateY(-1px); box-shadow: 0 8px 24px rgba(255,92,53,0.3) !important; }
-      `}</style>
+    <DashboardShell
+      title="Neue Reservierung"
+      subtitle="Manuell eintragen, zum Beispiel nach einem Anruf oder einer E-Mail."
+      restaurantName={restaurantName || undefined}
+      slug={restaurantSlug || undefined}
+      onLogout={handleLogout}
+      narrow
+    >
+      <Toast toast={toast} onClose={closeToast} />
 
-      {/* SIDEBAR */}
-      <aside style={{width:"64px",background:dark?"#0A0A0F":"#1A1A2E",borderRight:`1px solid ${border}`,display:"flex",flexDirection:"column",alignItems:"center",padding:"20px 0",position:"fixed",top:0,bottom:0,left:0,zIndex:50}}>
-        <div style={{width:"36px",height:"36px",borderRadius:"10px",background:"#FF5C35",display:"flex",alignItems:"center",justifyContent:"center",marginBottom:"32px",flexShrink:0}}>
-          <svg width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M3 5h12M3 9h8M3 13h5" stroke="white" strokeWidth="1.8" strokeLinecap="round"/></svg>
+      {saved && (
+        <div className="note ok" role="status" style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 24 }}>
+          <span style={{ color: "var(--success)", display: "inline-flex" }}><Icon name="check" /></span>
+          <span style={{ flex: 1, minWidth: 200 }}>
+            <strong>{saved.name}</strong> eingetragen{saved.tables ? `, ${saved.tables}` : ", ohne Tisch"}.
+          </span>
+          <Btn variant="secondary" onClick={() => router.push("/dashboard")}>Zur Tagesliste</Btn>
+          <Btn variant="ghost" onClick={() => setSaved(null)}>Weitere eintragen</Btn>
         </div>
-        {[
-          {path:"/dashboard",active:false,icon:<svg width="18" height="18" viewBox="0 0 18 18" fill="none"><rect x="1" y="1" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.4"/><rect x="10" y="1" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.4"/><rect x="1" y="10" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.4"/><rect x="10" y="10" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.4"/></svg>},
-          {path:"/dashboard/new",active:true,icon:<svg width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M9 3v12M3 9h12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg>},
-          {path:"/dashboard/settings",active:false,icon:<svg width="18" height="18" viewBox="0 0 18 18" fill="none"><circle cx="9" cy="9" r="2.5" stroke="currentColor" strokeWidth="1.4"/><path d="M9 1.5V4M9 14v2.5M1.5 9H4M14 9h2.5M3.7 3.7l1.6 1.6M12.7 12.7l1.6 1.6M3.7 14.3l1.6-1.6M12.7 5.3l1.6-1.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>},
-        ].map((item,i) => (
-          <button key={i} onClick={() => router.push(item.path)} style={{
-            width:"40px",height:"40px",borderRadius:"10px",display:"flex",alignItems:"center",justifyContent:"center",
-            background: item.active ? "rgba(255,92,53,0.15)" : "transparent",
-            border: item.active ? "1px solid rgba(255,92,53,0.2)" : "1px solid transparent",
-            color: item.active ? "#FF5C35" : "rgba(255,255,255,0.3)",
-            cursor:"pointer",marginBottom:"4px",transition:"all 0.15s"
-          }}>
-            {item.icon}
-          </button>
-        ))}
-      </aside>
+      )}
 
-      {/* MAIN */}
-      <main style={{marginLeft:"64px",flex:1,display:"flex",flexDirection:"column"}}>
-
-        {/* TOP BAR */}
-        <header style={{height:"60px",borderBottom:`1px solid ${border}`,display:"flex",alignItems:"center",justifyContent:"space-between",padding:"0 32px",background:dark?"rgba(15,15,20,0.95)":"rgba(245,240,235,0.95)",backdropFilter:"blur(12px)",position:"sticky",top:0,zIndex:40}}>
-          <div style={{display:"flex",alignItems:"center",gap:"12px"}}>
-            <button className="back-btn" onClick={() => router.push("/dashboard")} style={{background:"none",border:"none",cursor:"pointer",color:muted,fontSize:"13px",fontFamily:"inherit",display:"flex",alignItems:"center",gap:"6px",transition:"color 0.15s",padding:0}}>
-              <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M9 2L4 7l5 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>
-              Dashboard
-            </button>
-            <span style={{color:muted}}>›</span>
-            <span style={{fontSize:"13px",color:text,fontWeight:500}}>Neue Reservierung</span>
+      <form onSubmit={e => { e.preventDefault(); handleSubmit(); }} noValidate>
+        <section className="sec">
+          <div className="sec-head"><h2 className="sec-title">Gast</h2></div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <div className="form-grid">
+              <Field label="Name" required htmlFor="nr-name">
+                <input id="nr-name" className="inp inp-lg" type="text" placeholder="Nachname reicht" value={guestName} onChange={e => setGuestName(e.target.value)} autoComplete="off" />
+              </Field>
+              <Field label="Telefon" htmlFor="nr-phone" hint="Für Erinnerungen und Rückfragen.">
+                <input id="nr-phone" className="inp inp-lg" type="tel" placeholder="+43 660 1234567" value={guestPhone} onChange={e => setGuestPhone(e.target.value)} />
+              </Field>
+            </div>
+            <Field label="E-Mail" htmlFor="nr-email" hint="Optional. Der Gast bekommt dann eine Bestätigung per Mail.">
+              <input id="nr-email" className="inp inp-lg" type="email" placeholder="gast@beispiel.at" value={guestEmail} onChange={e => setGuestEmail(e.target.value)} />
+            </Field>
           </div>
+        </section>
 
-        </header>
-
-        <div style={{padding:"32px",maxWidth:"680px"}}>
-
-          <div style={{marginBottom:"28px"}}>
-            <h1 style={{fontFamily:"'Playfair Display',serif",fontSize:"28px",fontWeight:700,color:text,letterSpacing:"-0.5px",marginBottom:"6px"}}>
-              Neue Reservierung
-            </h1>
-            <p style={{fontSize:"13px",color:muted,fontWeight:300}}>Trag eine Reservierung manuell ein.</p>
+        <section className="sec">
+          <div className="sec-head"><h2 className="sec-title">Termin</h2></div>
+          <div className="form-grid-3">
+            <Field label="Datum" required htmlFor="nr-date">
+              <input id="nr-date" className="inp inp-lg num" type="date" value={date} onChange={e => { setDate(e.target.value); setTableChoice(null); }} />
+            </Field>
+            <Field label="Uhrzeit" required htmlFor="nr-time">
+              <input id="nr-time" className="inp inp-lg num" type="time" value={time} onChange={e => { setTime(e.target.value); setTableChoice(null); }} />
+            </Field>
+            <Field label="Personen" required htmlFor="nr-party">
+              <select id="nr-party" className="inp inp-lg num" value={partySize} onChange={e => { setPartySize(e.target.value); setTableChoice(null); }}>
+                {[1,2,3,4,5,6,7,8,9,10,12,14,15,16,18,20,25,30].map(n => (
+                  <option key={n} value={n}>{n} {n === 1 ? "Person" : "Personen"}</option>
+                ))}
+              </select>
+            </Field>
           </div>
-
-          <div style={{background:surface,border:`1px solid ${border}`,borderRadius:"16px",padding:"28px",display:"flex",flexDirection:"column",gap:"20px"}}>
-
-            {/* Gast Name */}
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"16px"}}>
-              <div>
-                <label style={labelStyle}>Name des Gastes *</label>
-                <input style={inputStyle} type="text" placeholder="Maria Muster" value={guestName} onChange={e => setGuestName(e.target.value)} />
-              </div>
-              <div>
-                <label style={labelStyle}>Telefon</label>
-                <input style={inputStyle} type="tel" placeholder="+43 660 123456" value={guestPhone} onChange={e => setGuestPhone(e.target.value)} />
-              </div>
+          {isLarge && (
+            <div className="note attention" style={{ marginTop: 14 }}>
+              Ab {largeThreshold} Personen wird die Reservierung als ausstehende Anfrage gespeichert und wartet unter Eingreifen auf deine Bestätigung.
             </div>
+          )}
+        </section>
 
-            {/* Email */}
-            <div>
-              <label style={labelStyle}>E-Mail</label>
-              <input style={inputStyle} type="email" placeholder="gast@email.at" value={guestEmail} onChange={e => setGuestEmail(e.target.value)} />
-            </div>
-
-            {/* Datum + Uhrzeit + Personen */}
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:"16px"}}>
-              <div>
-                <label style={labelStyle}>Datum *</label>
-                <input style={inputStyle} type="date" value={date} onChange={e => setDate(e.target.value)} />
-              </div>
-              <div>
-                <label style={labelStyle}>Uhrzeit *</label>
-                <input style={inputStyle} type="time" value={time} onChange={e => setTime(e.target.value)} />
-              </div>
-              <div>
-                <label style={labelStyle}>Personen *</label>
-                <select style={inputStyle} value={partySize} onChange={e => setPartySize(e.target.value)}>
-                  {[1,2,3,4,5,6,7,8,10,12,15,20].map(n => (
-                    <option key={n} value={n}>{n} {n === 1 ? "Person" : "Personen"}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Tisch + Kanal */}
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"16px"}}>
-              <div>
-                <label style={labelStyle}>Tische</label>
-                <div style={{display:"flex",flexWrap:"wrap",gap:"8px",marginTop:"4px"}}>
-                  {tables.map(t => {
-                    const selected = tableIds.includes(t.id);
-                    return (
-                      <button key={t.id} type="button" onClick={() => {
-                        setTableIds(prev => prev.includes(t.id) ? prev.filter(id => id !== t.id) : [...prev, t.id]);
-                      }} style={{
-                        padding:"8px 14px",borderRadius:"8px",fontSize:"13px",fontWeight:500,
-                        cursor:"pointer",fontFamily:"inherit",border:"1.5px solid",transition:"all .15s",
-                        background: selected ? "#FF5C35" : inputBg,
-                        color: selected ? "#fff" : text,
-                        borderColor: selected ? "#FF5C35" : inputBorder,
-                      }}>
-                        {t.name} <span style={{opacity:.7,fontSize:"11px"}}>({t.capacity}P)</span>
-                      </button>
-                    );
-                  })}
-                  {tables.length === 0 && <span style={{fontSize:"13px",color:muted}}>Keine Tische — erst in Einstellungen anlegen</span>}
-                </div>
-                {tableIds.length > 0 && (
-                  <div style={{fontSize:"12px",color:muted,marginTop:"6px"}}>
-                    {tableIds.length} Tisch/Tische · {tables.filter(t=>tableIds.includes(t.id)).reduce((s,t)=>s+t.capacity,0)} Personen Kapazität
-                  </div>
-                )}
-              </div>
-              <div>
-                <label style={labelStyle}>Kanal</label>
-                <select style={inputStyle} value={channel} onChange={e => setChannel(e.target.value)}>
-                  <option value="online">Online</option>
-                  <option value="phone">Telefon</option>
-                  <option value="whatsapp">WhatsApp</option>
-                  <option value="walkin">Walk-in</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Notizen */}
-            <div>
-              <label style={labelStyle}>Notizen</label>
-              <textarea
-                style={{...inputStyle, minHeight:"80px", resize:"vertical", lineHeight:"1.5"}}
-                placeholder="Allergien, Sonderwünsche, Anlass..."
-                value={notes}
-                onChange={e => setNotes(e.target.value)}
-              />
-            </div>
-
-            {error && (
-              <div style={{background:"rgba(239,68,68,0.1)",border:"1px solid rgba(239,68,68,0.2)",borderRadius:"8px",padding:"10px 14px",fontSize:"13px",color:"#F87171"}}>
-                {error}
-              </div>
-            )}
-
-            {/* Buttons */}
-            <div style={{display:"flex",gap:"10px",paddingTop:"4px"}}>
-              <button onClick={() => router.push("/dashboard")} style={{
-                flex:1,padding:"12px",borderRadius:"10px",fontSize:"14px",fontWeight:500,cursor:"pointer",
-                fontFamily:"inherit",background:"transparent",border:`1px solid ${border}`,color:muted,transition:"all 0.2s"
-              }}>
-                Abbrechen
-              </button>
-              <button className="submit-btn" onClick={handleSubmit} disabled={loading} style={{
-                flex:2,padding:"12px",borderRadius:"10px",fontSize:"14px",fontWeight:500,cursor:"pointer",
-                fontFamily:"inherit",background:"#FF5C35",color:"#fff",border:"none",
-                opacity: loading ? 0.7 : 1,transition:"all 0.2s"
-              }}>
-                {loading ? "Wird gespeichert..." : "Reservierung speichern →"}
-              </button>
-            </div>
+        <section className="sec">
+          <div className="sec-head">
+            <h2 className="sec-title">Tisch</h2>
+            <p className="sec-text">Vorschlag läuft automatisch mit. Belegte Tische sind gestrichelt, ohne Tisch geht es auch.</p>
           </div>
+          {!tablesLoaded ? (
+            <div className="tiles" aria-busy="true">
+              {[0,1,2,3,4].map(i => <div key={i} className="sk" style={{ width: 92, height: 36 }} />)}
+            </div>
+          ) : tables.length === 0 ? (
+            <div className="note">
+              Noch keine Tische angelegt. <a href="/dashboard/settings" style={{ fontWeight: 600 }}>In den Einstellungen anlegen</a>, dann kannst du hier zuweisen.
+            </div>
+          ) : isLarge ? (
+            <div className="field-hint">Für Großgruppen weist du den Tisch nach der Bestätigung in den Details zu.</div>
+          ) : (
+            <div className="field">
+              <div className="tiles" role="group" aria-label="Tische auswählen">
+                {tables.map(t => {
+                  const on = tableIds.includes(t.id);
+                  const busy = !on && isTableOccupied(t.id, date, time, reservations, stayDuration);
+                  return (
+                    <button
+                      key={t.id} type="button" className={`tile${busy ? " busy" : ""}`} aria-pressed={on} disabled={busy}
+                      title={busy ? `${t.name} ist um ${time} Uhr belegt` : undefined}
+                      onClick={() => setTableChoice(on ? tableIds.filter(id => id !== t.id) : [...tableIds, t.id])}
+                    >
+                      {t.name} <small>{t.capacity} Pl.{busy ? " · belegt" : ""}</small>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="field-hint" style={party > selectedCapacity && tableIds.length > 0 ? { color: "var(--error)" } : undefined}>
+                {tableIds.length > 0
+                  ? `${tableNames(tableIds, tables)}: ${selectedCapacity} Plätze für ${persons(party)}, ${time} bis ${minutesToTime(timeToMinutes(time) + stayDuration)} Uhr${party > selectedCapacity ? ". Das reicht nicht" : ""}.${tableChoice === null && suggestion ? " Vorschlag, antippen zum Ändern." : ""}`
+                  : suggestion === null && tableChoice === null
+                    ? `Um ${time} Uhr ist kein passender Tisch frei. Andere Uhrzeit wählen, Tische antippen oder ohne Tisch speichern.`
+                    : "Ohne Tisch speichern oder einen Tisch antippen."}
+              </div>
+            </div>
+          )}
+        </section>
+
+        <section className="sec">
+          <div className="form-grid">
+            <Field label="Kanal" htmlFor="nr-channel" hint="Woher die Reservierung kommt. Erscheint in der Tagesliste.">
+              <select id="nr-channel" className="inp inp-lg" value={channel} onChange={e => setChannel(e.target.value)}>
+                <option value="phone">Telefon</option>
+                <option value="online">Online</option>
+                <option value="whatsapp">WhatsApp</option>
+                <option value="walkin">Walk-in</option>
+              </select>
+            </Field>
+            <Field label="Notizen" htmlFor="nr-notes" hint="Allergien, Kinderstühle, Anlass. Steht in der Liste beim Namen.">
+              <textarea id="nr-notes" className="inp" placeholder="Zum Beispiel: Bitte um 2 Kinderstühle" value={notes} onChange={e => setNotes(e.target.value)} />
+            </Field>
+          </div>
+        </section>
+
+        {error && <div className="note error" role="alert" style={{ marginBottom: 16 }}>{error}</div>}
+
+        <div className="form-actions">
+          <Btn variant="ghost" type="button" onClick={() => router.push("/dashboard")}>Abbrechen</Btn>
+          <Btn variant="primary" size="lg" type="submit" busy={loading} busyLabel="Wird gespeichert">
+            {isLarge ? "Als Anfrage speichern" : "Reservierung speichern"}
+          </Btn>
         </div>
-      </main>
-    </div>
+      </form>
+    </DashboardShell>
   );
 }

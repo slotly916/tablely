@@ -23,9 +23,18 @@ import { useCallback, useEffect, useState } from "react";
 
 const STORAGE_KEY = "tablely_cookie_consent";
 const SETTINGS_EVENT = "butlery:cookie-settings";
+/* Feuert, sobald eine Entscheidung gespeichert wurde. Die Sticky-CTA-Leiste
+   der Landing wartet darauf, damit sie nicht hinter dem Banner liegt. */
+export const COOKIE_DECIDED_EVENT = "butlery:cookie-decided";
 const GA_ID = process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID;
 
 type Choice = "accepted" | "declined";
+
+/** Liegt schon eine Entscheidung vor? Fuer Oberflaechen, die dem Banner
+ *  nicht in die Quere kommen sollen (Sticky-CTA der Landing). */
+export function hasCookieDecision(): boolean {
+  try { return !!localStorage.getItem(STORAGE_KEY); } catch { return false; }
+}
 
 /** Oeffnet den Banner erneut, damit eine Entscheidung geaendert werden kann.
  *  Aus jeder Client-Komponente aufrufbar (Footer, Datenschutzseite). */
@@ -131,6 +140,7 @@ export default function CookieConsent() {
     try { localStorage.setItem(STORAGE_KEY, choice); } catch {}
     if (choice === "accepted") loadAnalytics();
     else clearAnalyticsCookies();
+    window.dispatchEvent(new CustomEvent(COOKIE_DECIDED_EVENT));
 
     setShown(false);
     // Auf demselben Weg hinaus, auf dem er hereinkam (§7 Spatial Consistency).

@@ -4,6 +4,8 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import { geocodeAddress } from "@/lib/geocode";
+import AppShell from "@/components/AppShell";
+import { Btn, Field, Icon, IconBtn } from "@/components/DashboardUi";
 
 const STEPS = ["Restaurant", "Tische", "Gruppen", "Öffnungszeiten", "Einstellungen", "WhatsApp", "App"];
 const DAYS = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
@@ -62,7 +64,7 @@ export default function Onboarding() {
         .limit(1);
       if (existErr) {
         console.error("Bestehendes Restaurant prüfen fehlgeschlagen:", existErr);
-        setError("Wir konnten nicht prüfen ob du schon ein Restaurant hast. Bitte lade die Seite neu — sonst legst du es eventuell doppelt an.");
+        setError("Ich konnte nicht prüfen, ob du schon ein Restaurant hast. Bitte lade die Seite neu, sonst legst du es eventuell doppelt an.");
         return;
       }
       if (existing && existing.length > 0) {
@@ -144,7 +146,7 @@ export default function Onboarding() {
         .select("id")
         .eq("email", user.email)
         .limit(1);
-      if (existErr) throw new Error("Wir konnten nicht prüfen ob du schon ein Restaurant hast. Bitte versuche es nochmal." + (existErr.message ? ` (${existErr.message})` : ""));
+      if (existErr) throw new Error("Ich konnte nicht prüfen, ob du schon ein Restaurant hast. Bitte versuche es nochmal." + (existErr.message ? ` (${existErr.message})` : ""));
       if (alreadyExists && alreadyExists.length > 0) {
         router.push("/dashboard");
         return;
@@ -241,14 +243,14 @@ export default function Onboarding() {
         const { data: area, error: aErr } = await supabase.from("areas")
           .insert([{ restaurant_id: restaurant.id, name: "Terrasse", is_outdoor: true }])
           .select().single();
-        if (aErr || !area) throw new Error("Alles gespeichert — nur der Außenbereich konnte nicht angelegt werden. Du kannst ihn in den Einstellungen unter Tisch-Gruppen anlegen." + (aErr?.message ? ` (${aErr.message})` : ""));
+        if (aErr || !area) throw new Error("Alles gespeichert, nur der Außenbereich konnte nicht angelegt werden. Du kannst ihn in den Einstellungen unter Bereiche anlegen." + (aErr?.message ? ` (${aErr.message})` : ""));
 
         // is_outdoor bleibt mit dem Bereich synchron — daran haengt die
         // Wetter-Warnung im Dashboard.
         const { error: assignErr } = await supabase.from("tables")
           .update({ area_id: area.id, is_outdoor: true })
           .in("id", outdoorTableIds);
-        if (assignErr) throw new Error("Alles gespeichert — nur die Tische konnten dem Außenbereich nicht zugeordnet werden. Du kannst das in den Einstellungen nachholen." + (assignErr.message ? ` (${assignErr.message})` : ""));
+        if (assignErr) throw new Error("Alles gespeichert, nur die Tische konnten dem Außenbereich nicht zugeordnet werden. Du kannst das in den Einstellungen nachholen." + (assignErr.message ? ` (${assignErr.message})` : ""));
       }
 
       try {
@@ -274,187 +276,157 @@ export default function Onboarding() {
     }
   }
 
-  return (
-    <div style={wrap}>
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&display=swap');
-        *{box-sizing:border-box;}
-        input:focus,select:focus{border-color:#FF5C35!important;outline:none;}
-        select{appearance:none;-webkit-appearance:none;}
-      `}</style>
-      <div style={card}>
-        <a href="/" style={logo}><img src="/butlery-logo-dunkel.png" alt="Butlery" style={{height:"24px",width:"auto",display:"inline-block",verticalAlign:"middle"}}/></a>
+  const groupCapacity = (names: string[]) => names.reduce((sum, name) => sum + (tables.find(t => t.name === name)?.capacity || 0), 0);
 
-        <div style={{display:"flex",gap:"4px",marginBottom:"32px"}}>
+  return (
+    <AppShell width="md" right={<span>Schritt {step + 1} von {STEPS.length}</span>}>
+      <div className="app-card">
+        <div className="steps" aria-label="Fortschritt">
           {STEPS.map((s, i) => (
-            <div key={i} style={{flex:1}}>
-              <div style={{height:"3px",borderRadius:"2px",background:i<=step?"#FF5C35":"#F0EBE3",transition:"background .3s",marginBottom:"5px"}}/>
-              <div style={{fontSize:"10px",color:i===step?"#FF5C35":"#6B6B80",fontWeight:i===step?600:400,whiteSpace:"nowrap"}}>{s}</div>
+            <div key={i} className={`step${i < step ? " done" : i === step ? " active" : ""}`}>
+              <div className="step-bar" />
+              <div className="step-label">{s}</div>
             </div>
           ))}
         </div>
 
         {step === 0 && (
           <>
-            <h1 style={title}>Dein Restaurant einrichten</h1>
-            <p style={sub}>Diese Angaben erscheinen auf deiner Buchungsseite.</p>
-            <div style={form}>
-              <Field label="Name des Restaurants *">
-                <input style={input} type="text" placeholder="Ristorante da Marco" value={restaurantName} onChange={e=>setRestaurantName(e.target.value)}/>
+            <div className="app-head">
+              <h1 className="app-title">Dein Restaurant</h1>
+              <p className="app-sub">Diese Angaben erscheinen auf deiner Buchungsseite.</p>
+            </div>
+            <div className="form">
+              <Field label="Name des Restaurants" required htmlFor="ob-name">
+                <input id="ob-name" className="inp inp-lg" type="text" placeholder="Zum Beispiel Alpengasthof Sonnblick" value={restaurantName} onChange={e=>setRestaurantName(e.target.value)} />
               </Field>
-              <Field label="Telefonnummer">
-                <input style={input} type="tel" placeholder="+43 512 123456" value={phone} onChange={e=>setPhone(e.target.value)}/>
+              <Field label="Telefonnummer" htmlFor="ob-phone" hint="Steht für deine Gäste auf der Buchungsseite.">
+                <input id="ob-phone" className="inp inp-lg" type="tel" placeholder="+43 4852 12345" value={phone} onChange={e=>setPhone(e.target.value)} />
               </Field>
-              <Field label="Adresse">
-                <input style={input} type="text" placeholder="Musterstraße 1, 6020 Innsbruck" value={address} onChange={e=>setAddress(e.target.value)}/>
+              <Field label="Adresse" htmlFor="ob-address" hint="Mit Ort und PLZ. Daraus kommt der Standort für die Wettervorhersage.">
+                <input id="ob-address" className="inp inp-lg" type="text" placeholder="Dorfstraße 12, 9900 Lienz" value={address} onChange={e=>setAddress(e.target.value)} />
               </Field>
             </div>
           </>
         )}
 
-        {/* STEP 2 — TISCHE (vereinfacht, ohne Kombinationen) */}
         {step === 1 && (
           <>
-            <h1 style={title}>Deine Tische</h1>
-            <p style={sub}>Lege deine Tische mit Personenzahl an. Tisch-Gruppen kommen im nächsten Schritt.</p>
-            <div style={{display:"flex",flexDirection:"column",gap:"10px",marginBottom:"14px"}}>
+            <div className="app-head">
+              <h1 className="app-title">Deine Tische</h1>
+              <p className="app-sub">Name und Plätze je Tisch. Welche Tische sich zusammenschieben lassen, kommt im nächsten Schritt.</p>
+            </div>
+            <div className="table" style={{ marginBottom: 14 }}>
               {tables.map((t, i) => (
-                <div key={i} style={{background:"#fff",borderRadius:"10px",padding:"12px 14px",border:"1px solid #F0EBE3",display:"flex",gap:"10px",alignItems:"center"}}>
-                  <input style={{...input,flex:1}} type="text" placeholder="Tischname" value={t.name} onChange={e=>updateTable(i,"name",e.target.value)}/>
-                  <select style={{...input,width:"110px"}} value={t.capacity} onChange={e=>updateTable(i,"capacity",parseInt(e.target.value))}>
+                <div key={i} className="tr" style={{ gridTemplateColumns: "minmax(0,1fr) 128px 36px" }}>
+                  <input className="inp" type="text" aria-label="Tischname" placeholder="Tischname" value={t.name} onChange={e=>updateTable(i,"name",e.target.value)} />
+                  <select className="inp" aria-label="Plätze" value={t.capacity} onChange={e=>updateTable(i,"capacity",parseInt(e.target.value))}>
                     {[1,2,3,4,5,6,7,8,10,12,15,20].map(n=>(
-                      <option key={n} value={n}>{n} Pers.</option>
+                      <option key={n} value={n}>{n} Plätze</option>
                     ))}
                   </select>
-                  {tables.length > 1 && (
-                    <button onClick={()=>removeTable(i)} style={{background:"none",border:"none",cursor:"pointer",color:"#E24B4A",fontSize:"20px",lineHeight:1,flexShrink:0}}>×</button>
-                  )}
+                  {tables.length > 1 ? (
+                    <IconBtn name="trash" label={`${t.name} entfernen`} onClick={()=>removeTable(i)} style={{ color: "var(--error)" }} />
+                  ) : <span />}
                 </div>
               ))}
             </div>
-            <button onClick={addTable} style={outlineBtn}>+ Tisch hinzufügen</button>
+            <button type="button" className="add-row" onClick={addTable}><Icon name="plus" size={16} /> Tisch hinzufügen</button>
           </>
         )}
 
-        {/* STEP 3 — TISCH-GRUPPEN (NEU) */}
         {step === 2 && (
           <>
-            <h1 style={title}>Tisch-Gruppen</h1>
-            <p style={sub}>Welche Tische können zusammen geschoben werden? Das hilft Butlery bei größeren Gruppen.</p>
-            
-            <div style={{background:"rgba(255,92,53,.08)",border:"1px solid rgba(255,92,53,.15)",borderRadius:"10px",padding:"12px 16px",fontSize:"12px",color:"#FF5C35",lineHeight:1.6,marginBottom:"16px"}}>
-              💡 Beispiel: Tisch 5 + Tisch 6 stehen nebeneinander und ergeben zusammen 10 Plätze. Butlery nutzt das automatisch wenn eine Gruppe von 8 Personen kommt. Terrasse, Garten oder Schanigarten kannst du als Außenbereich markieren — dann warnt dich das Dashboard bei Regenprognose.
+            <div className="app-head">
+              <h1 className="app-title">Tische zusammenschieben</h1>
+              <p className="app-sub">Welche Tische lassen sich für größere Gruppen zusammenstellen? Butlery nutzt das automatisch. Terrasse, Garten oder Schanigarten markierst du als Außenbereich, dann warnt dich das Dashboard bei Regen.</p>
             </div>
 
-            <div style={{display:"flex",flexDirection:"column",gap:"10px",marginBottom:"14px"}}>
-              {/* Existing groups */}
-              {groups.map((g, i) => {
-                const totalCapacity = g.names.reduce((sum, name) => sum + (tables.find(t => t.name === name)?.capacity || 0), 0);
-                return (
-                  <div key={i} style={{background:"#fff",border:"1px solid #F0EBE3",borderRadius:"12px",padding:"14px 16px"}}>
-                    <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"8px"}}>
-                      <div style={{display:"flex",alignItems:"center",gap:"10px"}}>
-                        <div style={{fontSize:"13px",fontWeight:600,color:"#1A1A2E"}}>Gruppe {i+1}</div>
-                        <div style={{fontSize:"11px",color:"#FF5C35",background:"rgba(255,92,53,.1)",padding:"2px 10px",borderRadius:"20px",fontWeight:600}}>
-                          {totalCapacity} Personen zusammen
-                        </div>
-                      </div>
-                      <button onClick={() => deleteGroup(i)} style={{background:"none",border:"none",cursor:"pointer",color:"#E24B4A",fontSize:"18px",lineHeight:1}}>×</button>
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {groups.map((g, i) => (
+                <div key={i} className="card">
+                  <div className="card-head">
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                      <span className="h-sm">Gruppe {i+1}</span>
+                      <span className="badge">{groupCapacity(g.names)} Plätze zusammen</span>
+                      {g.isOutdoor && <span className="badge">Außenbereich</span>}
                     </div>
-                    <div style={{display:"flex",gap:"6px",flexWrap:"wrap"}}>
-                      {g.names.map(name => {
-                        const cap = tables.find(t => t.name === name)?.capacity || 0;
-                        return (
-                          <div key={name} style={{padding:"4px 10px",background:"#FFF0EB",border:"1px solid rgba(255,92,53,.15)",borderRadius:"6px",fontSize:"12px",color:"#1A1A2E",fontWeight:500}}>
-                            {name} <span style={{fontSize:"10px",color:"#6B6B80"}}>({cap}P)</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                    {g.isOutdoor && (
-                      <div style={{fontSize:"11px",color:"#6B6B80",marginTop:"8px"}}>
-                        Außenbereich (wetterabhängig)
-                      </div>
-                    )}
+                    <IconBtn name="trash" label={`Gruppe ${i+1} löschen`} onClick={() => deleteGroup(i)} style={{ color: "var(--error)" }} />
                   </div>
-                );
-              })}
+                  <div className="tiles">
+                    {g.names.map(name => (
+                      <span key={name} className="tile" style={{ cursor: "default" }}>{name} <small>{tables.find(t => t.name === name)?.capacity || 0} Pl.</small></span>
+                    ))}
+                  </div>
+                </div>
+              ))}
 
               {showNewGroup ? (
-                <div style={{background:"#fff",border:"1px solid #FF5C35",borderRadius:"12px",padding:"14px 16px"}}>
-                  <div style={{fontSize:"13px",fontWeight:600,color:"#1A1A2E",marginBottom:"6px"}}>Neue Gruppe</div>
-                  <div style={{fontSize:"12px",color:"#6B6B80",marginBottom:"10px"}}>Mindestens 2 Tische auswählen:</div>
-                  <div style={{display:"flex",gap:"6px",flexWrap:"wrap",marginBottom:"12px"}}>
+                <div className="card highlight">
+                  <div className="h-sm">Neue Gruppe</div>
+                  <div className="field-hint">Mindestens zwei Tische antippen.</div>
+                  <div className="tiles">
                     {tables.map(t => {
                       const isSelected = groupSelection.includes(t.name);
                       const isInOtherGroup = tablesInGroups.has(t.name);
                       return (
-                        <button key={t.name} disabled={isInOtherGroup} onClick={() => {
+                        <button key={t.name} type="button" className="tile" aria-pressed={isSelected} disabled={isInOtherGroup} onClick={() => {
                           if (isSelected) setGroupSelection(groupSelection.filter(n => n !== t.name));
                           else setGroupSelection([...groupSelection, t.name]);
-                        }} style={{
-                          padding:"5px 10px",borderRadius:"6px",fontSize:"12px",fontWeight:500,cursor:isInOtherGroup?"not-allowed":"pointer",fontFamily:"inherit",border:"1px solid",
-                          background: isSelected ? "#FF5C35" : isInOtherGroup ? "rgba(0,0,0,.05)" : "transparent",
-                          color: isSelected ? "#fff" : isInOtherGroup ? "rgba(0,0,0,.3)" : "#1A1A2E",
-                          borderColor: isSelected ? "#FF5C35" : "#F0EBE3",
-                          opacity: isInOtherGroup ? 0.5 : 1,
                         }}>
-                          {t.name} ({t.capacity}P)
+                          {t.name} <small>{t.capacity} Pl.</small>
                         </button>
                       );
                     })}
                   </div>
                   {groupSelection.length >= 2 && (
-                    <div style={{fontSize:"11px",color:"#FF5C35",fontWeight:600,marginBottom:"10px"}}>
-                      = {groupSelection.reduce((sum, name) => sum + (tables.find(t => t.name === name)?.capacity || 0), 0)} Personen zusammen
-                    </div>
+                    <div className="note ok">Zusammen {groupCapacity(groupSelection)} Plätze.</div>
                   )}
-                  <label style={{display:"flex",alignItems:"center",gap:"8px",fontSize:"12px",color:"#1A1A2E",cursor:"pointer"}}>
-                    <input type="checkbox" checked={newGroupOutdoor} onChange={e=>setNewGroupOutdoor(e.target.checked)}/>
-                    Außenbereich (wetterabhängig)
+                  <label className="check">
+                    <input type="checkbox" checked={newGroupOutdoor} onChange={e=>setNewGroupOutdoor(e.target.checked)} />
+                    Außenbereich, wetterabhängig
                   </label>
-                  <div style={{fontSize:"11px",color:"#6B6B80",margin:"4px 0 12px 24px",lineHeight:1.5}}>
-                    Legt den Bereich Terrasse an. Bereiche kannst du später in den Einstellungen umbenennen und ergänzen.
-                  </div>
-                  <div style={{display:"flex",gap:"8px"}}>
-                    <button onClick={() => { setShowNewGroup(false); setGroupSelection([]); setNewGroupOutdoor(false); }} style={{padding:"7px 14px",borderRadius:"8px",background:"transparent",border:"1px solid #F0EBE3",color:"#6B6B80",fontSize:"12px",cursor:"pointer",fontFamily:"inherit"}}>Abbrechen</button>
-                    <button onClick={saveNewGroup} disabled={groupSelection.length < 2} style={{padding:"7px 16px",borderRadius:"8px",background:"#FF5C35",border:"none",color:"#fff",fontSize:"12px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",opacity:groupSelection.length < 2 ? 0.5 : 1}}>✓ Erstellen</button>
+                  <div className="field-hint" style={{ marginTop: -6 }}>Legt den Bereich Terrasse an. Bereiche kannst du später in den Einstellungen umbenennen und ergänzen.</div>
+                  <div className="form-actions">
+                    <Btn variant="ghost" onClick={() => { setShowNewGroup(false); setGroupSelection([]); setNewGroupOutdoor(false); }}>Abbrechen</Btn>
+                    <Btn variant="primary" onClick={saveNewGroup} disabled={groupSelection.length < 2}>Gruppe anlegen</Btn>
                   </div>
                 </div>
               ) : (
-                <button onClick={() => setShowNewGroup(true)} style={outlineBtn}>+ Neue Tisch-Gruppe</button>
+                <button type="button" className="add-row" onClick={() => setShowNewGroup(true)}><Icon name="plus" size={16} /> Neue Gruppe</button>
               )}
 
               {groups.length === 0 && !showNewGroup && (
-                <div style={{fontSize:"12px",color:"#6B6B80",fontStyle:"italic",textAlign:"center",padding:"16px"}}>
-                  Optional — kannst du auch später in den Einstellungen erstellen.
-                </div>
+                <p className="field-hint center">Optional. Du kannst Gruppen auch später in den Einstellungen anlegen.</p>
               )}
             </div>
           </>
         )}
 
-        {/* STEP 4 — Öffnungszeiten */}
         {step === 3 && (
           <>
-            <h1 style={title}>Öffnungszeiten</h1>
-            <p style={sub}>Wann ist dein Restaurant geöffnet?</p>
-            <div style={{display:"flex",flexDirection:"column",gap:"8px"}}>
+            <div className="app-head">
+              <h1 className="app-title">Öffnungszeiten</h1>
+              <p className="app-sub">Buchungsseite, WhatsApp-Assistenz und Tischkarte richten sich danach.</p>
+            </div>
+            <div className="table">
               {DAYS.map((day, i) => (
-                <div key={i} style={{display:"flex",alignItems:"center",gap:"10px",padding:"8px 0",borderBottom:"1px solid #F0EBE3"}}>
-                  <span style={{width:"90px",fontSize:"13px",fontWeight:500,color:"#1A1A2E"}}>{day}</span>
-                  {hours[i].closed ? (
-                    <span style={{fontSize:"13px",color:"#6B6B80",flex:1}}>Geschlossen</span>
-                  ) : (
-                    <>
-                      <input style={{...input,width:"90px",padding:"8px 10px",fontSize:"13px"}} type="time" value={hours[i].open} onChange={e=>updateHours(i,"open",e.target.value)}/>
-                      <span style={{fontSize:"13px",color:"#6B6B80"}}>–</span>
-                      <input style={{...input,width:"90px",padding:"8px 10px",fontSize:"13px"}} type="time" value={hours[i].close} onChange={e=>updateHours(i,"close",e.target.value)}/>
-                    </>
-                  )}
-                  <label style={{marginLeft:"auto",display:"flex",alignItems:"center",gap:"6px",fontSize:"12px",color:"#6B6B80",cursor:"pointer"}}>
-                    <input type="checkbox" checked={hours[i].closed} onChange={e=>updateHours(i,"closed",e.target.checked)}/>
-                    Zu
+                <div key={i} className="hours-row">
+                  <span style={{ fontWeight: 600 }}>{day}</span>
+                  <div className="hours-times">
+                    {hours[i].closed ? (
+                      <span className="muted">Geschlossen</span>
+                    ) : (
+                      <>
+                        <input className="inp" type="time" aria-label={`${day}: öffnet um`} value={hours[i].open} onChange={e=>updateHours(i,"open",e.target.value)} />
+                        <span className="muted">bis</span>
+                        <input className="inp" type="time" aria-label={`${day}: schließt um`} value={hours[i].close} onChange={e=>updateHours(i,"close",e.target.value)} />
+                      </>
+                    )}
+                  </div>
+                  <label className="check" style={{ color: "var(--muted)" }}>
+                    <input type="checkbox" checked={hours[i].closed} onChange={e=>updateHours(i,"closed",e.target.checked)} />
+                    Ruhetag
                   </label>
                 </div>
               ))}
@@ -462,14 +434,15 @@ export default function Onboarding() {
           </>
         )}
 
-        {/* STEP 5 — Einstellungen */}
         {step === 4 && (
           <>
-            <h1 style={title}>Einstellungen</h1>
-            <p style={sub}>Diese Einstellungen können später jederzeit geändert werden.</p>
-            <div style={{display:"flex",flexDirection:"column",gap:"20px"}}>
-              <Field label="Aufenthaltsdauer pro Reservierung">
-                <select style={input} value={stayDuration} onChange={e=>setStayDuration(parseInt(e.target.value))}>
+            <div className="app-head">
+              <h1 className="app-title">Einstellungen</h1>
+              <p className="app-sub">Beides kannst du später jederzeit ändern.</p>
+            </div>
+            <div className="form">
+              <Field label="Aufenthaltsdauer pro Reservierung" htmlFor="ob-stay" hint="So lange bleibt ein Tisch nach der Reservierungszeit blockiert.">
+                <select id="ob-stay" className="inp inp-lg" value={stayDuration} onChange={e=>setStayDuration(parseInt(e.target.value))}>
                   <option value={60}>1 Stunde</option>
                   <option value={90}>1,5 Stunden</option>
                   <option value={120}>2 Stunden</option>
@@ -477,156 +450,102 @@ export default function Onboarding() {
                   <option value={180}>3 Stunden</option>
                   <option value={240}>4 Stunden</option>
                 </select>
-                <div style={{fontSize:"11px",color:"#6B6B80",marginTop:"4px"}}>
-                  Tische werden für diese Dauer blockiert.
-                </div>
               </Field>
-              <Field label="Großgruppen-Meldung ab">
-                <select style={input} value={largeGroupThreshold} onChange={e=>setLargeGroupThreshold(parseInt(e.target.value))}>
+              <Field label="Großgruppen-Meldung ab" htmlFor="ob-large" hint="Ab dieser Personenzahl wird eine Anfrage nicht automatisch bestätigt, sondern wartet im Dashboard auf dich.">
+                <select id="ob-large" className="inp inp-lg" value={largeGroupThreshold} onChange={e=>setLargeGroupThreshold(parseInt(e.target.value))}>
                   {[5,8,10,12,15,20,25,30].map(n=>(
                     <option key={n} value={n}>Ab {n} Personen</option>
                   ))}
                 </select>
-                <div style={{fontSize:"11px",color:"#6B6B80",marginTop:"4px"}}>
-                  Ab dieser Personenzahl erscheint eine Benachrichtigung im Dashboard zur manuellen Prüfung.
-                </div>
               </Field>
             </div>
           </>
         )}
 
-        {/* STEP 6 — WhatsApp */}
         {step === 5 && (
           <>
-            <h1 style={title}>Eigene WhatsApp Nummer</h1>
-            <p style={sub}>Wir stellen dir eine eigene österreichische WhatsApp Business Nummer zur Verfügung — vollständig eingerichtet. Trag kurz deinen Namen und deine Telefonnummer ein, dann melden wir uns bei dir.</p>
-            <div style={{display:"flex",flexDirection:"column",gap:"16px"}}>
+            <div className="app-head">
+              <h1 className="app-title">Eigene WhatsApp-Nummer</h1>
+              <p className="app-sub">Du bekommst eine eigene österreichische WhatsApp-Business-Nummer, fertig eingerichtet. Trag Name und Telefonnummer ein, dann melde ich mich bei dir.</p>
+            </div>
+            <div className="form">
               {reqStatus === "sent" ? (
-                <div style={{background:"#E8F8F1",borderRadius:"16px",padding:"28px",border:"1px solid #C8EDD9",textAlign:"center"}}>
-                  <div style={{width:"48px",height:"48px",borderRadius:"50%",background:"#25C281",display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 14px"}}>
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M5 12l5 5L20 7" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                  </div>
-                  <div style={{fontSize:"16px",fontWeight:600,color:"#1A1A2E",marginBottom:"6px"}}>Anfrage gesendet!</div>
-                  <p style={{fontSize:"13px",color:"#6B6B80",lineHeight:1.6,fontWeight:300}}>
-                    Wir melden uns innerhalb von 12–24 Stunden bei dir und richten deine WhatsApp Business Nummer ein.
-                  </p>
+                <div className="note ok center" style={{ padding: "24px 20px" }}>
+                  <span className="ok-mark" style={{ marginBottom: 10 }}><Icon name="check" size={22} /></span>
+                  <div style={{ fontWeight: 600, fontSize: "var(--t-base)" }}>Anfrage ist angekommen.</div>
+                  <div className="field-hint" style={{ marginTop: 4 }}>Ich melde mich innerhalb von 12 bis 24 Stunden und richte deine WhatsApp-Business-Nummer ein.</div>
                 </div>
               ) : (
-                <div style={{background:"#F5F0EB",borderRadius:"16px",padding:"24px",border:"1px solid #F0EBE3"}}>
-                  <div style={{display:"flex",alignItems:"center",gap:"10px",marginBottom:"16px"}}>
-                    <div style={{width:"40px",height:"40px",borderRadius:"10px",background:"#25D366",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-                      <svg width="22" height="22" viewBox="0 0 22 22" fill="none"><path d="M11 1.5C5.7 1.5 1.5 5.7 1.5 11c0 1.6.4 3.1 1.1 4.4L1.5 20.5l5.3-1.1C8 20.1 9.5 20.5 11 20.5c5.3 0 9.5-4.2 9.5-9.5S16.3 1.5 11 1.5z" fill="white"/></svg>
-                    </div>
+                <div className="card">
+                  <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                    <span style={{ width: 40, height: 40, borderRadius: 10, background: "var(--whatsapp)", color: "#fff", display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                      <Icon name="message" size={20} />
+                    </span>
                     <div>
-                      <div style={{fontSize:"15px",fontWeight:600,color:"#1A1A2E"}}>Nummer anfordern</div>
-                      <div style={{fontSize:"12px",color:"#6B6B80"}}>Einsatzbereit in 12–24 Stunden</div>
+                      <div className="h-sm">Nummer anfordern</div>
+                      <div className="field-hint">Einsatzbereit in 12 bis 24 Stunden.</div>
                     </div>
                   </div>
-                  <div style={{display:"flex",flexDirection:"column",gap:"10px",marginBottom:"14px"}}>
-                    <input
-                      style={input}
-                      type="text"
-                      placeholder="Dein Name"
-                      value={reqName}
-                      onChange={e=>{setReqName(e.target.value); if(reqStatus==="error")setReqStatus("idle");}}
-                    />
-                    <input
-                      style={input}
-                      type="tel"
-                      placeholder="Deine Telefonnummer"
-                      value={reqPhone}
-                      onChange={e=>{setReqPhone(e.target.value); if(reqStatus==="error")setReqStatus("idle");}}
-                    />
-                  </div>
-                  {reqStatus === "error" && (
-                    <p style={{fontSize:"12px",color:"#E24B4A",marginBottom:"12px"}}>Bitte Name und Telefonnummer eingeben.</p>
-                  )}
-                  <button
-                    onClick={requestNumber}
-                    disabled={reqStatus==="loading"}
-                    style={{width:"100%",background:"#FF5C35",color:"#fff",border:"none",padding:"13px",borderRadius:"10px",fontSize:"14px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",opacity:reqStatus==="loading"?0.7:1}}
-                  >
-                    {reqStatus==="loading" ? "Wird gesendet..." : "Anfrage absenden"}
-                  </button>
+                  <input className="inp inp-lg" type="text" placeholder="Dein Name" aria-label="Dein Name" value={reqName} onChange={e=>{setReqName(e.target.value); if(reqStatus==="error")setReqStatus("idle");}} />
+                  <input className="inp inp-lg" type="tel" placeholder="Deine Telefonnummer" aria-label="Deine Telefonnummer" value={reqPhone} onChange={e=>{setReqPhone(e.target.value); if(reqStatus==="error")setReqStatus("idle");}} />
+                  {reqStatus === "error" && <div className="note error" role="alert">Bitte Name und Telefonnummer eingeben.</div>}
+                  <Btn variant="primary" size="lg" block onClick={requestNumber} busy={reqStatus==="loading"} busyLabel="Wird gesendet">Anfrage absenden</Btn>
                 </div>
               )}
-
-              <label style={{display:"flex",alignItems:"center",gap:"10px",cursor:"pointer",fontSize:"13px",color:"#6B6B80"}}>
-                <input type="checkbox" checked={skipWa} onChange={e=>setSkipWa(e.target.checked)}/>
-                Später einrichten — ich möchte zuerst das Dashboard kennenlernen
+              <label className="check" style={{ color: "var(--muted)" }}>
+                <input type="checkbox" checked={skipWa} onChange={e=>setSkipWa(e.target.checked)} />
+                Später einrichten, ich möchte zuerst das Dashboard kennenlernen
               </label>
             </div>
           </>
         )}
 
-        {/* STEP 7 — App */}
         {step === 6 && (
           <>
-            <h1 style={title}>App installieren</h1>
-            <p style={sub}>Butlery kann wie eine App installiert werden. So hast du das Dashboard immer griffbereit.</p>
-            <div style={{display:"flex",flexDirection:"column",gap:"14px"}}>
-              <div style={{background:"#F5F0EB",borderRadius:"14px",padding:"18px",border:"1px solid #F0EBE3"}}>
-                <div style={{fontSize:"13px",fontWeight:600,color:"#1A1A2E",marginBottom:"10px"}}>iPhone / iPad</div>
-                <div style={{display:"flex",flexDirection:"column",gap:"6px"}}>
-                  <div style={{fontSize:"13px",color:"#6B6B80"}}>1. Safari öffnen und tablely.at/dashboard aufrufen</div>
-                  <div style={{fontSize:"13px",color:"#6B6B80"}}>2. Teilen-Symbol antippen (Pfeil nach oben)</div>
-                  <div style={{fontSize:"13px",color:"#6B6B80"}}>3. Zum Home-Bildschirm hinzufügen</div>
-                  <div style={{fontSize:"13px",color:"#6B6B80"}}>4. Hinzufügen bestätigen</div>
-                </div>
+            <div className="app-head">
+              <h1 className="app-title">Als App auf den Startbildschirm</h1>
+              <p className="app-sub">Butlery läuft im Browser und lässt sich wie eine App installieren. So ist das Dashboard am Tresen immer einen Tipp entfernt.</p>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="card">
+                <div className="h-sm">iPhone und iPad</div>
+                <ol style={{ margin: 0, paddingLeft: 20, color: "var(--muted)", fontSize: "var(--t-md)", lineHeight: 1.7 }}>
+                  <li>Safari öffnen und tablely.at/dashboard aufrufen</li>
+                  <li>Teilen-Symbol antippen (Pfeil nach oben)</li>
+                  <li>„Zum Home-Bildschirm“ wählen</li>
+                  <li>Hinzufügen bestätigen</li>
+                </ol>
               </div>
-              <div style={{background:"#F5F0EB",borderRadius:"14px",padding:"18px",border:"1px solid #F0EBE3"}}>
-                <div style={{fontSize:"13px",fontWeight:600,color:"#1A1A2E",marginBottom:"10px"}}>Android / Chrome</div>
-                <div style={{display:"flex",flexDirection:"column",gap:"6px"}}>
-                  <div style={{fontSize:"13px",color:"#6B6B80"}}>1. Chrome öffnen und tablely.at/dashboard aufrufen</div>
-                  <div style={{fontSize:"13px",color:"#6B6B80"}}>2. Drei Punkte oben rechts antippen</div>
-                  <div style={{fontSize:"13px",color:"#6B6B80"}}>3. Zum Startbildschirm hinzufügen</div>
-                  <div style={{fontSize:"13px",color:"#6B6B80"}}>4. Bestätigen</div>
-                </div>
+              <div className="card">
+                <div className="h-sm">Android und Chrome</div>
+                <ol style={{ margin: 0, paddingLeft: 20, color: "var(--muted)", fontSize: "var(--t-md)", lineHeight: 1.7 }}>
+                  <li>Chrome öffnen und tablely.at/dashboard aufrufen</li>
+                  <li>Drei Punkte oben rechts antippen</li>
+                  <li>„Zum Startbildschirm hinzufügen“ wählen</li>
+                  <li>Bestätigen</li>
+                </ol>
               </div>
             </div>
           </>
         )}
 
-        {error && <p style={{color:"#E24B4A",fontSize:"13px",marginTop:"12px"}}>{error}</p>}
+        {error && <div className="note error" role="alert" style={{ marginTop: 16 }}>{error}</div>}
 
-        <div style={{display:"flex",gap:"10px",marginTop:"32px"}}>
-          {step > 0 && (
-            <button onClick={()=>setStep(step-1)} style={outlineBtn}>← Zurück</button>
-          )}
+        <div className="form-actions" style={{ marginTop: 28, justifyContent: "space-between" }}>
+          {step > 0 ? (
+            <Btn variant="ghost" size="lg" onClick={()=>setStep(step-1)}>Zurück</Btn>
+          ) : <span />}
           {step < STEPS.length - 1 ? (
-            <button onClick={()=>{
-              if (step===0 && !restaurantName) { setError("Bitte Restaurant-Name eingeben."); return; }
+            <Btn variant="primary" size="lg" onClick={()=>{
+              if (step===0 && !restaurantName) { setError("Bitte den Namen des Restaurants eingeben."); return; }
               setError("");
               setStep(step+1);
-            }} style={{...btn,flex:1}}>
-              Weiter →
-            </button>
+            }}>Weiter</Btn>
           ) : (
-            <button onClick={handleFinish} disabled={loading} style={{...btn,flex:1,opacity:loading?0.7:1}}>
-              {loading ? "Wird gespeichert..." : "Einrichtung abschließen →"}
-            </button>
+            <Btn variant="primary" size="lg" onClick={handleFinish} busy={loading} busyLabel="Wird gespeichert">Einrichtung abschließen</Btn>
           )}
         </div>
       </div>
-    </div>
+    </AppShell>
   );
 }
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div style={{display:"flex",flexDirection:"column",gap:"6px"}}>
-      <label style={{fontSize:"13px",fontWeight:500,color:"#1A1A2E"}}>{label}</label>
-      {children}
-    </div>
-  );
-}
-
-const wrap: React.CSSProperties = { minHeight:"100vh",background:"#F0EBE3",display:"flex",alignItems:"center",justifyContent:"center",padding:"24px",fontFamily:"var(--font-sans)" };
-const card: React.CSSProperties = { background:"#FFFAF5",borderRadius:"20px",padding:"40px",width:"100%",maxWidth:"560px",boxShadow:"0 8px 40px rgba(26,26,46,0.08)" };
-const logo: React.CSSProperties = { fontFamily:"'Playfair Display',serif",fontSize:"24px",fontWeight:700,color:"#1A1A2E",textDecoration:"none",display:"block",marginBottom:"28px" };
-const title: React.CSSProperties = { fontFamily:"'Playfair Display',serif",fontSize:"24px",fontWeight:700,color:"#1A1A2E",letterSpacing:"-0.5px",marginBottom:"8px" };
-const sub: React.CSSProperties = { fontSize:"14px",color:"#6B6B80",marginBottom:"24px",lineHeight:1.6,fontWeight:300 };
-const form: React.CSSProperties = { display:"flex",flexDirection:"column",gap:"16px" };
-const input: React.CSSProperties = { padding:"12px 14px",border:"1.5px solid #F0EBE3",borderRadius:"10px",fontSize:"14px",fontFamily:"inherit",background:"#fff",color:"#1A1A2E",outline:"none",width:"100%" };
-const btn: React.CSSProperties = { background:"#FF5C35",color:"#fff",border:"none",padding:"14px",borderRadius:"10px",fontSize:"15px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",transition:"all .2s" };
-const outlineBtn: React.CSSProperties = { background:"transparent",color:"#1A1A2E",border:"1.5px solid #F0EBE3",padding:"12px 18px",borderRadius:"10px",fontSize:"13px",fontWeight:500,cursor:"pointer",fontFamily:"inherit" };

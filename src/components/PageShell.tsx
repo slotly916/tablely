@@ -1,12 +1,23 @@
 import Link from "next/link";
 import { CookieSettingsLink } from "@/components/CookieConsent";
 
-// Gemeinsame Nav + Footer für die Unterseiten (Blog, KI-Transparenz).
-// Übernimmt das Landing-Design nach dem Slop-Fix: weisse Fläche, kühle Border,
-// Playfair nur für die Wortmarke/Headlines, System-Stack im Fliesstext.
-// Bewusst ohne backdrop-filter, ohne Verläufe, ohne Icon-Karten.
+/* ============================================================================
+   Gemeinsame Kopf- und Fussleiste der oeffentlichen Unterseiten (Preise,
+   Presse, Blog, KI-Transparenz, Impressum, Datenschutz, AGB, Links, Demo).
+   Uebernimmt die Sprache der Landing: Weiss, Hairlines, Playfair nur in
+   Ueberschriften, Pill-Knoepfe. Styles in src/app/site.css (Praefix s-).
 
-const SERIF = "var(--font-playfair), Georgia, serif";
+   Der Footer traegt die Kontaktmoeglichkeiten: E-Mail, Telefon, WhatsApp
+   und den Link zum Formular auf der Landing (#kontakt).
+   ========================================================================== */
+
+export const CONTACT = {
+  email: "michael@tablely.at",
+  phone: "+43 660 110 9224",
+  phoneHref: "tel:+436601109224",
+  whatsapp: "https://wa.me/436601109224",
+  address: "Bruggen 94, 9962 St. Veit in Defereggen",
+};
 
 export const FOOTER_LINKS: [string, string][] = [
   ["Blog", "/blog"],
@@ -17,27 +28,29 @@ export const FOOTER_LINKS: [string, string][] = [
   ["AGB", "/agb"],
 ];
 
-export function SiteNav() {
+const NAV: [string, string][] = [
+  ["Preise", "/pricing"],
+  ["Blog", "/blog"],
+  ["Presse", "/presse"],
+  ["Demo", "/demo"],
+];
+
+export function SiteNav({ current }: { current?: string }) {
   return (
-    <nav style={{
-      display: "flex", alignItems: "center", justifyContent: "space-between",
-      padding: "18px 32px", background: "var(--paper)",
-      borderBottom: "1px solid var(--border)",
-      position: "sticky", top: 0, zIndex: 100,
-    }}>
-      <Link href="/" style={{ fontFamily: SERIF, fontSize: "22px", fontWeight: 700, color: "var(--dark)", textDecoration: "none", letterSpacing: "-0.5px" }}>
-        <img src="/butlery-logo-dunkel.png" width={1416} height={496} alt="Butlery" style={{height:"24px",width:"auto",display:"inline-block",verticalAlign:"middle"}}/>
-      </Link>
-      <div style={{ display: "flex", alignItems: "center", gap: "24px" }}>
-        <Link href="/blog" style={{ fontSize: "14px", color: "var(--muted)", textDecoration: "none", fontWeight: 500 }}>Blog</Link>
-        <Link href="/demo" style={{ fontSize: "14px", color: "var(--muted)", textDecoration: "none", fontWeight: 500 }}>Demo</Link>
-        <Link href="/login" style={{ fontSize: "14px", color: "var(--muted)", textDecoration: "none", fontWeight: 500 }}>Login</Link>
-        <Link href="/" style={{
-          background: "var(--dark)", color: "#fff", border: "1px solid var(--dark)",
-          padding: "9px 20px", borderRadius: "100px", fontSize: "13px", fontWeight: 500, textDecoration: "none",
-        }}>
-          Jetzt testen
+    <nav className="s-nav">
+      <div className="s-wrap s-nav-row">
+        <Link href="/" className="s-logo" aria-label="Butlery, zur Startseite">
+          <img src="/butlery-logo-dunkel.png" width={1416} height={496} alt="Butlery" />
         </Link>
+        <div className="s-nav-right">
+          <div className="s-nav-links">
+            {NAV.map(([label, href]) => (
+              <Link key={href} href={href} className="s-nav-link" aria-current={current === href ? "page" : undefined}>{label}</Link>
+            ))}
+          </div>
+          <Link href="/login" className="s-nav-link">Login</Link>
+          <Link href="/#cta" className="s-nav-cta">Jetzt testen</Link>
+        </div>
       </div>
     </nav>
   );
@@ -45,28 +58,51 @@ export function SiteNav() {
 
 export function SiteFooter() {
   return (
-    <footer style={{ padding: "36px 32px", borderTop: "1px solid var(--border)", background: "var(--paper)" }}>
-      <div style={{ maxWidth: "1080px", margin: "0 auto", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "16px" }}>
-        <Link href="/" style={{ fontFamily: SERIF, fontSize: "19px", fontWeight: 700, color: "var(--dark)", textDecoration: "none" }}>
-          <img src="/butlery-logo-dunkel.png" width={1416} height={496} alt="Butlery" style={{height:"24px",width:"auto",display:"inline-block",verticalAlign:"middle"}}/>
-        </Link>
-        <div style={{ display: "flex", gap: "22px", flexWrap: "wrap" }}>
-          {FOOTER_LINKS.map(([label, href]) => (
-            <Link key={href} href={href} style={{ fontSize: "12.5px", color: "var(--muted)", textDecoration: "none" }}>{label}</Link>
-          ))}
-          <CookieSettingsLink />
+    <footer className="s-footer">
+      <div className="s-wrap">
+        <div className="s-footer-grid">
+          <div className="s-footer-brand">
+            <img src="/butlery-logo-dunkel.png" width={1416} height={496} alt="Butlery" />
+            <p>Reservierungen per WhatsApp, Buchungsseite und bald Telefon. Gebaut und betreut von Michael Kleinlercher in Osttirol.</p>
+          </div>
+          <div className="s-footer-col">
+            <h4>Kontakt</h4>
+            <a href={`mailto:${CONTACT.email}`}>{CONTACT.email}</a>
+            <a href={CONTACT.phoneHref}>{CONTACT.phone}</a>
+            <a href={CONTACT.whatsapp} target="_blank" rel="noopener noreferrer">WhatsApp schreiben</a>
+            <Link href="/#kontakt">Nachricht senden</Link>
+          </div>
+          <div className="s-footer-col">
+            <h4>Produkt</h4>
+            <Link href="/pricing">Preise</Link>
+            <Link href="/demo">Demo</Link>
+            <Link href="/blog">Blog</Link>
+            <Link href="/presse">Presse</Link>
+            <Link href="/login">Login</Link>
+          </div>
+          <div className="s-footer-col">
+            <h4>Rechtliches</h4>
+            <Link href="/impressum">Impressum</Link>
+            <Link href="/datenschutz">Datenschutz</Link>
+            <Link href="/agb">AGB</Link>
+            <Link href="/ki-transparenz">KI-Transparenz</Link>
+            <CookieSettingsLink />
+          </div>
         </div>
-        <p style={{ fontSize: "12.5px", color: "var(--muted)" }}>© 2026 Butlery · Michael Kleinlercher e.U.</p>
+        <div className="s-footer-bottom">
+          <span>© 2026 Butlery · Michael Kleinlercher e.U. · {CONTACT.address}</span>
+          <span>tablely.at bleibt als Adresse bestehen, Zugangsdaten ändern sich nicht.</span>
+        </div>
       </div>
     </footer>
   );
 }
 
-export default function PageShell({ children }: { children: React.ReactNode }) {
+export default function PageShell({ children, current }: { children: React.ReactNode; current?: string }) {
   return (
-    <div style={{ fontFamily: "var(--font-sans)", background: "var(--paper)", color: "var(--dark)", minHeight: "100vh", display: "flex", flexDirection: "column" }}>
-      <SiteNav />
-      <main style={{ flex: 1 }}>{children}</main>
+    <div className="s-page">
+      <SiteNav current={current} />
+      <main className="s-main">{children}</main>
       <SiteFooter />
     </div>
   );
