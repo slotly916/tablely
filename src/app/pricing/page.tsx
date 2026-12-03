@@ -160,6 +160,7 @@ export default function Pricing() {
             <p className="s-lead" style={{ margin: "16px auto 0" }}>Sechs Situationen, die du kennst, und was Butlery daraus macht.</p>
           </div>
           <div className="s-pairs">
+            <div className="s-pairs-head" aria-hidden="true"><span>Die Situation</span><span>Mit Butlery</span></div>
             {[
               ["Das Telefon klingelt mitten im Service", "Die Telefon-KI nimmt ab, auch wenn niemand frei ist (in Arbeit, bis dahin WhatsApp und Buchungsseite)."],
               ["WhatsApp-Nachrichten gehen verloren", "Die KI antwortet sofort und bucht direkt im System."],
@@ -169,14 +170,8 @@ export default function Pricing() {
               ["Das Team ist genervt vom Telefon", "Mehr Zeit für Gäste, weniger Stress am Pass."],
             ].map(([problem, solution]) => (
               <div key={problem} className="s-pair">
-                <div className="s-pair-problem">
-                  <i style={{ background: "var(--error-pale)", color: "var(--error)" }}>{cross}</i>
-                  <span>{problem}</span>
-                </div>
-                <div className="s-pair-solution">
-                  <i style={{ background: "var(--success-pale)" }}>{check}</i>
-                  <span>{solution}</span>
-                </div>
+                <p className="s-pair-problem">{problem}</p>
+                <p className="s-pair-solution">{solution}</p>
               </div>
             ))}
           </div>

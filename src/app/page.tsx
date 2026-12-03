@@ -664,8 +664,7 @@ function WhatsAppChatDemo() {
     const t1 = setTimeout(() => setStep(1), 500);
     const t2 = setTimeout(() => setStep(2), 1700);
     const t3 = setTimeout(() => setStep(3), 3300);
-    const t4 = setTimeout(() => setStep(4), 4000);
-    return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4); };
+    return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); };
   }, [inView]);
   const show = (n: number) => ({
     opacity: step >= n ? 1 : 0,
@@ -684,11 +683,8 @@ function WhatsAppChatDemo() {
         </div>
       )}
       <div style={{...show(3),alignSelf:"flex-start",background:"#202C33",padding:"9px 13px",borderRadius:"14px 14px 14px 3px",maxWidth:"75%",display:step>=3?"block":"none"}}>
-        <div style={{fontSize:"13px",color:"#E9EDEF",lineHeight:1.5}}>Hallo Frau Huber! Passt, ich habe Ihnen einen Tisch für 4 Personen am Freitag, 20. Mai um 19:00 Uhr reserviert. Wir freuen uns auf Sie!</div>
+        <div style={{fontSize:"13px",color:"#E9EDEF",lineHeight:1.5,whiteSpace:"pre-line"}}>{"Hallo, ich bin der digitale Assistent vom Alpengasthof.\nServus Maria Huber! Gerne bestätige ich deine Reservierung am Freitag, 20. Mai um 19:00 Uhr für 4 Personen. Wir freuen uns auf dein Kommen.\n\nLiebe Grüße\nAlpengasthof"}</div>
         <div style={{fontSize:"10px",color:"rgba(255,255,255,.4)",textAlign:"right",marginTop:"4px"}}>18:42</div>
-      </div>
-      <div style={{...show(4),alignSelf:"flex-start",background:"#202C33",padding:"8px 12px",borderRadius:"14px 14px 14px 3px",maxWidth:"60%"}}>
-        <div style={{fontSize:"11px",color:"#8696A0",fontStyle:"italic"}}>Butlery KI · automatisch geantwortet</div>
       </div>
     </div>
   );
@@ -1168,8 +1164,10 @@ strong{color:var(--dark);font-weight:600;}
 .founder-copy .body{max-width:560px;}
 .founder-copy .body + .body{margin-top:14px;}
 .founder-quote{font-family:var(--font-display);font-size:clamp(22px,2.4vw,30px);font-weight:700;letter-spacing:-0.024em;line-height:1.35;margin:30px 0 24px;max-width:600px;}
-.press-item{display:flex;align-items:center;gap:14px;padding:14px 16px;background:var(--white-a04);border:1px solid var(--white-a10);border-radius:var(--r-sm);text-decoration:none;margin:14px 0;max-width:460px;}
-.press-item:hover{background:var(--white-a08);}
+.press-line{margin-top:30px;max-width:560px;line-height:1.6;}
+.press-line a{color:var(--orange);text-decoration:none;}
+.press-line a:hover{text-decoration:underline;text-underline-offset:3px;}
+.press-line .press-all{color:var(--white-a62);text-decoration:underline;text-underline-offset:3px;}
 
 /* ---- Zahlen ---- */
 .numbers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--border);border-bottom:1px solid var(--border);}
@@ -1457,22 +1455,10 @@ export default function Home() {
               <a data-rv href="/blog/warum-ich-tablely-gebaut-habe" className="link-arrow" style={{display:"inline-flex",alignItems:"center",gap:"9px",fontSize:"15px",fontWeight:500,color:"var(--orange)",textDecoration:"none",marginTop:"26px"}}>
                 Die ganze Geschichte lesen {arrow}
               </a>
-              <a data-rv href="https://on.orf.at/video/14326374/tirol-heute-vom-07062026" target="_blank" rel="noopener noreferrer" className="press-item" style={{marginTop:"30px"}}>
-                <span style={{width:"38px",height:"38px",borderRadius:"50%",background:"var(--orange-a12)",display:"inline-flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3.5 2.2l8 4.8-8 4.8z" fill="var(--orange)"/></svg>
-                </span>
-                <span style={{minWidth:0}}>
-                  <span style={{display:"block",fontSize:"14px",fontWeight:600,color:"#fff",marginBottom:"2px"}}>ORF Tirol heute · 7. Juni 2026</span>
-                  <span style={{display:"block",fontSize:"12.5px",color:"var(--white-a62)"}}>Beitrag ansehen auf on.orf.at</span>
-                </span>
-              </a>
-              <p data-rv className="small">
-                Außerdem:{" "}
-                <a href="https://www.tt.com/artikel/30935315/noch-lehrling-und-schon-sein-eigener-chef-19-jaehriger-startet-mit-app-firma-durch" target="_blank" rel="noopener noreferrer" style={{color:"var(--orange)",textDecoration:"none"}}>Tiroler Tageszeitung</a>
-                {" · "}
-                <a href="https://top.tirol/news/reservierungen-besser-im-blick" target="_blank" rel="noopener noreferrer" style={{color:"var(--orange)",textDecoration:"none"}}>top.tirol</a>
-                {" · "}
-                <a href="/presse" style={{color:"var(--white-a62)",textDecoration:"underline"}}>alle Beiträge</a>
+              <p data-rv className="small press-line">
+                Über mich berichtet haben <a href="https://on.orf.at/video/14326374/tirol-heute-vom-07062026" target="_blank" rel="noopener noreferrer">ORF Tirol heute</a> am 7. Juni 2026, die <a href="https://www.tt.com/artikel/30935315/noch-lehrling-und-schon-sein-eigener-chef-19-jaehriger-startet-mit-app-firma-durch" target="_blank" rel="noopener noreferrer">Tiroler Tageszeitung</a> und <a href="https://top.tirol/news/reservierungen-besser-im-blick" target="_blank" rel="noopener noreferrer">top.tirol</a>.
+                {" "}
+                <a href="/presse" className="press-all">Alle Beiträge</a>
               </p>
             </Reveal>
           </div>
