@@ -1,15 +1,29 @@
 import { NextResponse } from "next/server";
 import { Resend } from "resend";
+import { getSessionUser } from "@/lib/serverAuth";
+import { cleanSubject, escapeHtml } from "@/lib/adminMail";
+import { clientIp, rateLimit } from "@/lib/rateLimit";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
-
+// Nur fuer eingeloggte Nutzer und NUR an die eigene Adresse aus der Session.
+// Vorher nahm die Route Empfaenger und Text aus dem Request — ein offenes
+// Mail-Relay ueber unsere Absenderdomain.
 export async function POST(req: Request) {
-  const { email, name, restaurantName } = await req.json();
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Nicht angemeldet." }, { status: 401 });
+  if (!rateLimit(`welcome:${user.id}`, 3, 60 * 60 * 1000) || !rateLimit(`welcome-ip:${clientIp(req)}`, 5, 60 * 60 * 1000)) {
+    return NextResponse.json({ error: "Zu viele Anfragen." }, { status: 429 });
+  }
+
+  const body = await req.json().catch(() => ({}));
+  const email = user.email;
+  const name = escapeHtml(String(body.name || "").slice(0, 100));
+  const restaurantName = escapeHtml(String(body.restaurantName || "dein Restaurant").slice(0, 120));
+  const resend = new Resend(process.env.RESEND_API_KEY);
 
   await resend.emails.send({
     from: "Butlery <noreply@send.tablely.at>",
     to: email,
-    subject: `Glückwunsch ${name} — du bist dabei!`,
+    subject: cleanSubject(`Glückwunsch ${String(body.name || "").slice(0, 60)}, du bist dabei`),
     html: `
 <!DOCTYPE html>
 <html>

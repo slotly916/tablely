@@ -16,7 +16,7 @@ export default function FeedbackPage() {
   const params = useParams();
   const searchParams = useSearchParams();
   const reservationId = params.id as string;
-  const initialRating = parseInt(searchParams.get("rating") || "3");
+  const initialRating = Math.min(5, Math.max(1, parseInt(searchParams.get("rating") || "3") || 3));
 
   const [rating, setRating] = useState(initialRating);
   const [comment, setComment] = useState("");
@@ -32,33 +32,31 @@ export default function FeedbackPage() {
     const supabase = createClient();
     setLoadError("");
 
-    const { data: res, error: resErr } = await supabase
-      .from("reservations")
-      .select("guest_name, restaurant_id")
-      .eq("id", reservationId)
-      .single();
-    // PGRST116 = kein Treffer: der Link ist ungueltig. Alles andere ist eine Stoerung.
-    if (resErr && resErr.code !== "PGRST116") {
-      console.error("Reservierung laden fehlgeschlagen:", resErr);
-      setLoadError("Deine Reservierung konnte gerade nicht geladen werden. Bitte versuche es in einem Moment nochmal.");
+    // Laeuft ueber eine DB-Funktion: Gaeste duerfen die Tabelle reservations
+    // nicht direkt lesen. Die ID im Link ist nicht erratbar.
+    const { data: rows, error: infoErr } = await supabase.rpc("feedback_info", { p_reservation_id: reservationId });
+    if (infoErr) {
+      console.error("Reservierung laden fehlgeschlagen:", infoErr);
+      // 22P02 = keine gueltige UUID im Link
+      setLoadError(infoErr.code === "22P02"
+        ? "Dieser Feedback-Link ist leider nicht mehr gültig."
+        : "Deine Reservierung konnte gerade nicht geladen werden. Bitte versuche es in einem Moment nochmal.");
       setLoading(false);
       return;
     }
-    if (!res) {
+    const info = (rows as { guest_name: string; restaurant_name: string; already_submitted: boolean }[] | null)?.[0];
+    if (!info) {
       setLoadError("Dieser Feedback-Link ist leider nicht mehr gültig.");
       setLoading(false);
       return;
     }
-
-    setGuestName(res.guest_name);
-    const { data: rest, error: restErr } = await supabase
-      .from("restaurants")
-      .select("name")
-      .eq("id", res.restaurant_id)
-      .single();
-    // Der Restaurantname ist nur Deko — ein Fehler darf das Feedback nicht blockieren.
-    if (restErr) console.error("Restaurantname laden fehlgeschlagen:", restErr);
-    if (rest) setRestaurantName(rest.name);
+    if (info.already_submitted) {
+      setLoadError("Für diesen Besuch hast du schon eine Bewertung abgegeben. Danke dafür.");
+      setLoading(false);
+      return;
+    }
+    setGuestName(info.guest_name);
+    setRestaurantName(info.restaurant_name);
     setLoading(false);
   }
 
@@ -69,14 +67,16 @@ export default function FeedbackPage() {
     setSubmitting(true);
     setSubmitError("");
     const supabase = createClient();
-    const { error } = await supabase
-      .from("reservations")
-      .update({
-        feedback_rating: rating,
-        feedback_comment: comment || null,
-        feedback_submitted_at: new Date().toISOString(),
-      })
-      .eq("id", reservationId);
+    const { data: saved, error } = await supabase.rpc("submit_feedback", {
+      p_reservation_id: reservationId,
+      p_rating: rating,
+      p_comment: comment || "",
+    });
+    if (!error && saved === false) {
+      setSubmitError("Für diesen Besuch wurde schon eine Bewertung abgegeben.");
+      setSubmitting(false);
+      return;
+    }
     if (error) {
       console.error("Feedback speichern fehlgeschlagen:", error);
       setSubmitError("Dein Feedback konnte nicht gesendet werden. Bitte versuche es nochmal, dein Text bleibt erhalten.");

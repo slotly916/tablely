@@ -44,14 +44,44 @@ export async function middleware(request: NextRequest) {
     }
   );
 
-  const { data: { user } } = await supabase.auth.getUser();
-
   const path = request.nextUrl.pathname;
+
+  // Session pruefen — mit Zeitlimit. Ist Supabase nicht erreichbar (Projekt
+  // pausiert, Ausfall), haengt getUser() in Token-Refresh-Retries, bis Vercel
+  // die Middleware abbricht: Ergebnis war ein 504 von Cloudflare beim Login.
+  // Jetzt: nach 4 s abbrechen und eine klare Meldung zeigen.
+  let user: { email?: string } | null = null;
+  let authDown = false;
+  try {
+    const result = await Promise.race([
+      supabase.auth.getUser(),
+      new Promise<"timeout">(resolve => setTimeout(() => resolve("timeout"), 4000)),
+    ]);
+    if (result === "timeout") {
+      authDown = true;
+    } else {
+      user = result.data.user;
+      // Netzwerkfehler (kein HTTP-Status) = Supabase nicht erreichbar, nicht "ausgeloggt".
+      if (result.error && (result.error.name === "AuthRetryableFetchError" || !result.error.status)) authDown = true;
+    }
+  } catch (e) {
+    console.error("Session-Pruefung fehlgeschlagen:", e);
+    authDown = true;
+  }
+
+  if (authDown) {
+    console.error("Supabase Auth nicht erreichbar (Middleware)", path);
+    if (path.startsWith("/login")) return supabaseResponse;
+    const target = new URL("/login", request.url);
+    target.searchParams.set("error", "Die Anmeldung ist gerade nicht erreichbar. Bitte versuche es in ein paar Minuten nochmal.");
+    return NextResponse.redirect(target);
+  }
 
   const isAuthRoute =
     path.startsWith("/login") ||
     path.startsWith("/register") ||
-    path.startsWith("/forgot-password");
+    path.startsWith("/forgot-password") ||
+    path.startsWith("/verify");
 
   const isDashboardRoute =
     path.startsWith("/dashboard") ||
@@ -88,5 +118,6 @@ export const config = {
     "/login",
     "/register",
     "/forgot-password",
+    "/verify",
   ],
 };

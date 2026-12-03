@@ -14,7 +14,7 @@ async function loadRestaurant(slug: string): Promise<BookingRestaurant | null> {
 
   try {
     const res = await fetch(
-      `${url}/rest/v1/restaurants?slug=eq.${encodeURIComponent(slug)}&select=name,address,phone&limit=1`,
+      `${url}/rest/v1/restaurants_public?slug=eq.${encodeURIComponent(slug)}&select=name,address,phone&limit=1`,
       {
         headers: { apikey: key, Authorization: `Bearer ${key}` },
         // Eine Stunde Cache: der Name eines Restaurants aendert sich selten,

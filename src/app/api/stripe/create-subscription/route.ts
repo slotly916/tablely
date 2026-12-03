@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import Stripe from "stripe";
 import { createClient } from "@supabase/supabase-js";
+import { getSessionUser, ownedRestaurantIds } from "@/lib/serverAuth";
 
 // Lazy-Init: Stripe wird erst beim Request erstellt, nicht beim Build.
 // Verhindert "Neither apiKey nor config.authenticator provided" beim Build.
@@ -26,10 +27,20 @@ export async function POST(req: Request) {
     const stripe = getStripe();
     const supabase = getSupabase();
 
-    const { restaurantId, email, plan } = await req.json();
+    // Nur fuer eingeloggte Nutzer und nur fuer das EIGENE Restaurant. Vorher
+    // kamen restaurantId und email ungeprueft aus dem Request: jeder konnte
+    // fuer fremde Restaurants Stripe-Kunden anlegen und deren IDs ueberschreiben.
+    const user = await getSessionUser();
+    if (!user) return NextResponse.json({ error: "Bitte melde dich erneut an." }, { status: 401 });
 
-    if (!restaurantId || !email || !plan) {
+    const { restaurantId, plan } = await req.json();
+    const email = user.email;
+
+    if (!restaurantId || !plan) {
       return NextResponse.json({ error: "Fehlende Angaben." }, { status: 400 });
+    }
+    if (!(await ownedRestaurantIds(user)).includes(String(restaurantId))) {
+      return NextResponse.json({ error: "Kein Zugriff auf dieses Restaurant." }, { status: 403 });
     }
 
     const priceId = PRICE_IDS[plan];
@@ -127,7 +138,7 @@ export async function POST(req: Request) {
     });
   } catch (err: unknown) {
     console.error("create-subscription error:", err);
-    const msg = err instanceof Error ? err.message : "Fehler beim Erstellen der Zahlung.";
-    return NextResponse.json({ error: msg }, { status: 500 });
+    // Interne Stripe-Fehlermeldungen nicht an den Browser geben.
+    return NextResponse.json({ error: "Die Zahlung konnte gerade nicht vorbereitet werden. Bitte versuche es in einem Moment nochmal." }, { status: 500 });
   }
 }

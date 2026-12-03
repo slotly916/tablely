@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 
 const supabase = createSupabaseClient(
@@ -134,9 +135,29 @@ export async function GET(req: Request) {
   return new Response("Forbidden", { status: 403 });
 }
 
+// Meta signiert jeden Webhook mit dem App-Secret (Header X-Hub-Signature-256).
+// Ohne diese Pruefung kann jeder gefaelschte Nachrichten schicken: Groq-Kosten,
+// WhatsApp-Versand an beliebige Nummern, Fake-Reservierungen und Storno fremder
+// Reservierungen. WHATSAPP_APP_SECRET = Meta App > Einstellungen > Allgemein > App-Secret.
+function validMetaSignature(raw: string, header: string | null): boolean {
+  const secret = process.env.WHATSAPP_APP_SECRET;
+  if (!secret) {
+    console.error("WHATSAPP_APP_SECRET fehlt: Webhook-Signatur wird NICHT geprueft. Bitte in Vercel setzen.");
+    return true; // Uebergang: ohne Secret wie bisher, damit WhatsApp nicht ausfaellt
+  }
+  if (!header?.startsWith("sha256=")) return false;
+  const expected = Buffer.from("sha256=" + createHmac("sha256", secret).update(raw, "utf8").digest("hex"));
+  const given = Buffer.from(header);
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
 export async function POST(req: Request) {
+  const raw = await req.text();
+  if (!validMetaSignature(raw, req.headers.get("x-hub-signature-256"))) {
+    return NextResponse.json({ error: "invalid signature" }, { status: 401 });
+  }
   let body;
-  try { body = await req.json(); } catch { return NextResponse.json({ ok: true }); }
+  try { body = JSON.parse(raw); } catch { return NextResponse.json({ ok: true }); }
 
   const entry = body.entry?.[0];
   const change = entry?.changes?.[0];

@@ -181,6 +181,12 @@ export function breadcrumbSchema(trail: [string, string][]) {
 }
 
 /** Verpackt beliebig viele Knoten in einen @graph mit gemeinsamem @context. */
+// "<" wird escaped: JSON.stringify laesst "</script>" stehen, und ein
+// Restaurantname wie "</script><script>..." (kommt aus der DB, /book/[slug])
+// waere sonst ausfuehrbares Script auf unserer Domain (Stored XSS).
 export function jsonLdGraph(...nodes: object[]) {
-  return JSON.stringify({ "@context": "https://schema.org", "@graph": nodes });
+  return JSON.stringify({ "@context": "https://schema.org", "@graph": nodes })
+    .replace(/</g, "\\u003c")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
 }

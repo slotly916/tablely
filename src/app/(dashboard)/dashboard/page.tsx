@@ -277,7 +277,7 @@ export default function Dashboard() {
       await fetch("/api/whatsapp-notify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: res.guest_phone, message }),
+        body: JSON.stringify({ reservationId: res.id, message }),
       });
     } catch {}
   }

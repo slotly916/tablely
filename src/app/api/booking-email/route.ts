@@ -1,19 +1,64 @@
 import { NextResponse } from "next/server";
 import { Resend } from "resend";
+import { serviceClient } from "@/lib/serverAuth";
+import { cleanSubject, escapeHtml } from "@/lib/adminMail";
+import { clientIp, rateLimit } from "@/lib/rateLimit";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
-
+// Bestaetigungsmail an den Gast nach einer Online-Buchung.
+// Die Buchungsseite ist oeffentlich, daher KEINE Inhalte aus dem Request
+// uebernehmen: Empfaenger, Name, Notizen und Restaurantdaten kommen aus der
+// gespeicherten Reservierung. Vorher konnte jeder beliebige Mails mit
+// beliebigem HTML ueber unsere Domain verschicken.
 export async function POST(req: Request) {
-  const body = await req.json();
-  const { email, guestName, restaurantName, restaurantAddress, restaurantPhone, date, time, partySize, isLargeGroup, notes } = body;
+  if (!rateLimit(`booking-email:${clientIp(req)}`, 5, 15 * 60 * 1000)) {
+    return NextResponse.json({ error: "Zu viele Anfragen." }, { status: 429 });
+  }
+  const body = await req.json().catch(() => ({}));
+  const reqEmail = String(body.email || "").trim().toLowerCase();
+  const restaurantId = String(body.restaurantId || "");
+  if (!reqEmail || !restaurantId || !body.date || !body.time) {
+    return NextResponse.json({ error: "Ungültige Anfrage." }, { status: 400 });
+  }
+
+  const db = serviceClient();
+  const { data: rows, error: resErr } = await db
+    .from("reservations")
+    .select("guest_email, guest_name, party_size, date, time, status, notes")
+    .eq("restaurant_id", restaurantId)
+    .ilike("guest_email", reqEmail)
+    .eq("date", String(body.date))
+    .eq("time", String(body.time))
+    .in("status", ["confirmed", "pending"])
+    .limit(1);
+  const r = rows?.[0];
+  if (resErr || !r) {
+    if (resErr) console.error("booking-email: Reservierung laden fehlgeschlagen:", resErr);
+    return NextResponse.json({ error: "Reservierung nicht gefunden." }, { status: 404 });
+  }
+  const { data: rests } = await db.from("restaurants").select("name, address, phone").eq("id", restaurantId).limit(1);
+  const rest = rests?.[0];
+  if (!rest) return NextResponse.json({ error: "Restaurant nicht gefunden." }, { status: 404 });
+
+  const email = String(r.guest_email);
+  const date = String(r.date);
+  const time = escapeHtml(String(r.time).slice(0, 5));
+  const partySize = Number(r.party_size) || 0;
+  const isLargeGroup = r.status === "pending";
+  const guestName = escapeHtml(r.guest_name);
+  const notes = r.notes ? escapeHtml(r.notes) : "";
+  const rawRestaurantName = String(rest.name || "").trim();
+  const restaurantName = escapeHtml(rawRestaurantName);
+  const restaurantAddress = rest.address ? escapeHtml(rest.address) : "";
+  const restaurantPhone = rest.phone ? escapeHtml(rest.phone) : "";
+  const resend = new Resend(process.env.RESEND_API_KEY);
 
   const formattedDate = new Date(date).toLocaleDateString("de-AT", {
     weekday: "long", day: "numeric", month: "long", year: "numeric"
   });
 
-  const subject = isLargeGroup
-    ? "Anfrage erhalten - " + restaurantName
-    : "Reservierung bestätigt - " + restaurantName;
+  const subject = cleanSubject(isLargeGroup
+    ? "Anfrage erhalten - " + rawRestaurantName
+    : "Reservierung bestätigt - " + rawRestaurantName);
 
   const headerTitle = isLargeGroup ? "Anfrage erhalten" : "Reservierung bestätigt";
   const headerIcon = isLargeGroup ? "⏳" : "✓";

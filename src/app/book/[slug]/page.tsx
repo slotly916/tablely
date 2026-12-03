@@ -140,7 +140,8 @@ export default function BookingPage({ params }: { params: Promise<{ slug: string
     // .single() liefert PGRST116 wenn es keinen Treffer gibt — nur dann ist das
     // Restaurant wirklich unbekannt. Jeder andere Fehler ist eine Stoerung und
     // darf nicht als "Link ungueltig" angezeigt werden.
-    const { data: rest, error: restErr } = await supabase.from("restaurants").select("*").eq("slug", slug).single();
+    // restaurants_public: nur unkritische Spalten (RLS sperrt restaurants fuer Gaeste).
+    const { data: rest, error: restErr } = await supabase.from("restaurants_public").select("*").eq("slug", slug).single();
     if (restErr && restErr.code !== "PGRST116") {
       console.error("Restaurant laden fehlgeschlagen:", restErr);
       setLoadError("Die Buchungsseite konnte gerade nicht geladen werden. Bitte versuche es in einem Moment nochmal.");
@@ -213,12 +214,10 @@ export default function BookingPage({ params }: { params: Promise<{ slug: string
     const party = parseInt(partySize);
 
     // Lade alle Reservierungen für dieses Datum
+    // Gaeste duerfen Reservierungen nicht lesen (Datenschutz). Die Funktion
+    // liefert nur Tisch und Uhrzeit, ohne Namen oder Telefonnummern.
     const { data: existingRes, error: resErr } = await supabase
-      .from("reservations")
-      .select("table_id, table_ids, time")
-      .eq("restaurant_id", restaurant.id)
-      .eq("date", date)
-      .neq("status", "cancelled");
+      .rpc("booking_occupancy", { p_restaurant_id: restaurant.id, p_date: date });
 
     if (resErr) {
       console.error("Belegung laden fehlgeschlagen:", resErr);
@@ -305,13 +304,8 @@ export default function BookingPage({ params }: { params: Promise<{ slug: string
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               email: guestEmail,
-              guestName,
-              restaurantName: restaurant!.name,
-              restaurantAddress: restaurant!.address,
-              restaurantPhone: restaurant!.phone,
-              date, time, partySize: party,
-              isLargeGroup: true,
-              notes,
+              restaurantId: restaurant!.id,
+              date, time,
             }),
           });
         } catch {}
@@ -365,13 +359,8 @@ export default function BookingPage({ params }: { params: Promise<{ slug: string
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             email: guestEmail,
-            guestName,
-            restaurantName: restaurant!.name,
-            restaurantAddress: restaurant!.address,
-            restaurantPhone: restaurant!.phone,
-            date, time, partySize: party,
-            isLargeGroup: false,
-            notes,
+            restaurantId: restaurant!.id,
+            date, time,
           }),
         });
       } catch {}

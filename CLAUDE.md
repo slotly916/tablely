@@ -109,7 +109,9 @@ Alle Seiten ausserhalb der Landing laufen jetzt über zwei Hüllen. Beide sind i
 - opening_hours: day_of_week (0=Sonntag!), open_time, close_time, is_closed
 - waitlist, whatsapp_conversations, number_requests
 - FK: reservations_table_id_fkey verhindert Tisch-Löschen wenn referenziert (gewollt!)
-- RLS: aktiv auf allen Tabellen. tables hat 4 saubere Policies (USING true). ACHTUNG: waitlist, whatsapp_conversations, number_requests haben evtl. noch 0 Policies (blockiert)
+- RLS (Umstellung 3.12.2026, migrations/rls-1-vorbereitung.sql + rls-2-sperren.sql): Eigentümer über `restaurants.owner_id` (Default auth.uid(), Backfill per Mail), Fallback per verifizierter JWT-Mail für Zeilen ohne owner_id. Hilfsfunktionen `my_restaurant_ids()`, `is_admin()` (Tabelle `app_admins`, per Konto-ID, nicht per Mail). Gäste (anon) lesen restaurants NUR über die View `restaurants_public` (keine Mail/Stripe/Tarif), Reservierungen NIE direkt: Belegung über RPC `booking_occupancy`, Demo über `demo_reservations()` (ohne Telefon/Mail, Demo pollt alle 5 s statt Realtime), Feedback über `feedback_info`/`submit_feedback` (nur einmal pro Reservierung). Anonym anlegen dürfen Gäste nur channel='online' (Buchungsseite) bzw. Walk-ins ohne Kontaktdaten beim Demo-Restaurant. tables/opening_hours/areas: lesen öffentlich, schreiben nur Eigentümer. waitlist/whatsapp_conversations: nur Service-Key. number_requests: zusätzlich Admin
+- TRIGGER `restaurants_guard`: Nutzer dürfen an restaurants nur name, phone, address, latitude, longitude, stay_duration, large_group_threshold, google_place_id, google_review_url, allow_pets, allow_combine, timezone, fallback_phone ändern. Tarif, Sperre, Stripe, trial_*, owner_id, email, slug, whatsapp_phone_id, twilio_phone nur per Service-Key oder Admin. Beim INSERT setzt er plan='trial', trial_start=now(), trial_days ≤ 180 und erlaubt nur ein Restaurant pro Konto. WER EIN NEUES EINSTELLUNGSFELD BAUT, muss es in die `allowed`-Liste im Trigger aufnehmen, sonst schlägt das Speichern mit "nur vom Support" fehl
+- `request_is_user()` liest die Rolle aus dem JWT, NICHT current_user: in security-definer-Funktionen ist current_user immer postgres
 
 ## Env Vars (Vercel)
 NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, SUPABASE_SERVICE_KEY, RESEND_API_KEY, GROQ_API_KEY, WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_VERIFY_TOKEN, CRON_SECRET, VOICE_WS_URL (wss://tablely-voice-production.up.railway.app), NEXT_PUBLIC_GA_MEASUREMENT_ID (Google Analytics, Format G-XXXXXXXXXX — lokal bewusst leer lassen, sonst zählen eigene Dev-Aufrufe mit), Stripe Keys
@@ -171,10 +173,20 @@ Die Verkaufstexte wurden nach Conversion-Copy-Kriterien überarbeitet (Referenz:
 - `public/llms.txt` beschreibt die Seite für KI-Suchen. Bei neuen Hauptseiten oder Preisänderungen mitziehen
 - Google Search Console ist über `metadata.verification.google` verifiziert. Bing Webmaster Tools fehlt noch (kein Token vorhanden)
 
+## Registrierung, Verifizierung, API-Sicherheit (Stand 3.12.2026)
+- **Registrierung läuft IMMER über `/api/register`** (Register-Seite und Landing-Popup). Die Route lehnt Wegwerf-Domains (`src/lib/disposableEmail.ts`) und Domains ohne MX-Eintrag ab und ruft dann `signUp` auf. Früher hat das Landing-Popup per `admin.createUser` Konten ohne Bestätigungsmail angelegt, die sich nie einloggen konnten
+- **E-Mail-Bestätigung per CODE auf `/verify`** (verifyOtp type "email", „Code erneut senden" mit 60 s Sperre). Die Adresse liegt in sessionStorage (`butlery_verify_email`), nicht in der URL. Login mit unbestätigter Mail schickt einen neuen Code und leitet nach /verify. VORAUSSETZUNG in Supabase: Vorlage "Confirm signup" muss `{{ .Token }}` enthalten
+- **Harte Sperre gegen Wegwerf-Mails:** `migrations/registrierung-schutz.sql` (Tabelle `blocked_email_domains` + Hook `hook_before_user_created`), aktivieren unter Authentication > Hooks > Before User Created. Neue Domains an BEIDEN Stellen ergänzen (TS-Liste + INSERT)
+- **Middleware prüft die Session mit 4-s-Zeitlimit.** Ist Supabase nicht erreichbar, kommt eine Meldung auf /login statt eines 504 (Ursache des Ausfalls am 2.12.2026: Supabase-Host löste nicht mehr auf)
+- **API-Routen:** `src/lib/serverAuth.ts` (`getSessionUser`, `ownedRestaurantIds`, `hasCronSecret`). welcome-email, notify-admin und whatsapp-notify nur mit Session. whatsapp-notify nimmt `reservationId` statt Telefonnummer und prüft, ob die Reservierung zum eigenen Restaurant gehört. feedback-email nur mit `Bearer CRON_SECRET`. booking-email lädt alle Inhalte aus der DB. Nutzereingaben in HTML-Mails IMMER über `escapeHtml()` aus `src/lib/adminMail.ts`
+- WhatsApp-Webhook prüft `X-Hub-Signature-256`, sobald `WHATSAPP_APP_SECRET` in Vercel gesetzt ist (ohne Variable nur Log-Warnung, damit WhatsApp nicht ausfällt)
+- `jsonLdGraph()` escaped `<` (Stored XSS über Restaurantnamen). Callback akzeptiert für `next` nur relative Pfade
+- Security-Header in next.config.ts. `/book/*` bleibt bewusst einbettbar (Demo-iframe, Restaurant-Websites)
+
 ## Aktuelle Prioritäten
+0. SICHERHEIT: RLS-Migration ausführen in der Reihenfolge rls-1-vorbereitung.sql → Deploy → rls-2-sperren.sql. Noch offen: waitlist/request-number ohne Escaping, voice ohne Twilio-Signatur, weather ohne Owner-Check, Slug-Unique-Constraint fehlt
 1. CRON_SECRET in Vercel setzen (Cron wirft 401 → Erinnerungen laufen nicht)
 2. Registrierung soll trial_days phasenabhängig setzen (180/30/14 je nach pilot-status Phase)
-3. RLS-Policies von USING(true) auf echte Owner-Checks umstellen (DSGVO, echte Kunden)
 4. Restaurant-Duplikate bereinigen + Unique-Constraint auf email
 5. DOMAIN-UMZUG ZU ENDE FÜHREN: Meta-Callback-URL auf www.butlery.at (siehe Rebranding-Abschnitt), Twilio-Webhook umstellen, Stripe-Webhook und Supabase-Redirect-URLs prüfen, danach Canonical/Sitemap/metadataBase/llms.txt/OG-URL auf www.butlery.at ziehen (SITE_URL in src/lib/seo.ts) und die alte Domain in der Search Console als Umzug melden. Mailadressen @tablely.at bleiben
 5a. Nach dem Deploy des Groq-Modellwechsels (Haupt-Repo UND tablely-voice auf Railway) einen echten WhatsApp- und einen Telefon-Testlauf machen; lokal fehlt GROQ_API_KEY in .env.local, deshalb konnte der neue Modellaufruf nur gegen die Syntax, nicht live geprüft werden

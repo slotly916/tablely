@@ -60,21 +60,13 @@ WHERE a.restaurant_id = t.restaurant_id
   AND t.area_id IS NULL;
 
 -- 4) RLS ----------------------------------------------------------------------
--- Gleiche Struktur wie tables: vier Policies mit USING true.
--- ACHTUNG: Das ist bewusst dieselbe (offene) Struktur wie bei tables — die
--- Umstellung auf echte Owner-Checks steht für ALLE Tabellen gemeinsam an
--- (siehe Prioritäten in CLAUDE.md).
+-- Nur RLS einschalten. Die Policies (lesen oeffentlich, schreiben nur das
+-- eigene Restaurant) setzt migrations/rls-2-sperren.sql. Frueher standen hier vier
+-- Policies mit USING (true), die jeder mit dem Anon-Key nutzen konnte.
+-- Bis rls-2-sperren.sql laeuft, ist areas damit fuer App-Nutzer gesperrt.
 ALTER TABLE areas ENABLE ROW LEVEL SECURITY;
 
--- CREATE POLICY kennt kein IF NOT EXISTS — deshalb vorher droppen.
 DROP POLICY IF EXISTS areas_select_policy ON areas;
-CREATE POLICY areas_select_policy ON areas FOR SELECT USING (true);
-
 DROP POLICY IF EXISTS areas_insert_policy ON areas;
-CREATE POLICY areas_insert_policy ON areas FOR INSERT WITH CHECK (true);
-
 DROP POLICY IF EXISTS areas_update_policy ON areas;
-CREATE POLICY areas_update_policy ON areas FOR UPDATE USING (true) WITH CHECK (true);
-
 DROP POLICY IF EXISTS areas_delete_policy ON areas;
-CREATE POLICY areas_delete_policy ON areas FOR DELETE USING (true);

@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase";
 import AppShell from "@/components/AppShell";
 import { Btn, Field } from "@/components/DashboardUi";
 import { GoogleIcon } from "@/components/GoogleIcon";
+import { rememberVerifyEmail } from "@/lib/verifyEmail";
 
 export default function Login() {
   return (
@@ -53,11 +54,25 @@ function LoginForm() {
     setErrorMsg("");
 
     const supabase = createClient();
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    const { error } = await supabase.auth.signInWithPassword({ email: email.trim().toLowerCase(), password });
 
     if (error) {
+      // Konto existiert, aber die Mail ist noch nicht bestaetigt: neuen Code
+      // schicken und direkt zur Code-Eingabe.
+      if (error.code === "email_not_confirmed") {
+        await supabase.auth.resend({ type: "signup", email });
+        rememberVerifyEmail(email);
+        router.push("/verify");
+        return;
+      }
       setStatus("error");
-      setErrorMsg("E-Mail oder Passwort falsch.");
+      setErrorMsg(
+        error.status === 429
+          ? "Zu viele Anmeldeversuche. Bitte warte ein paar Minuten."
+          : !error.status || error.name === "AuthRetryableFetchError"
+            ? "Die Anmeldung ist gerade nicht erreichbar. Bitte versuche es in ein paar Minuten nochmal."
+            : "E-Mail oder Passwort falsch."
+      );
       return;
     }
 

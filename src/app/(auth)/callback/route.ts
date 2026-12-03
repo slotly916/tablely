@@ -10,7 +10,10 @@ import { cookies } from "next/headers";
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
   const code = searchParams.get("code");
-  const next = searchParams.get("next") ?? "/onboarding";
+  // Nur relative Pfade auf der eigenen Seite. "//evil.com", "@evil.com" oder
+  // ".evil.com" wuerden sonst nach dem Google-Login auf fremde Seiten fuehren.
+  const rawNext = searchParams.get("next") ?? "";
+  const next = /^\/(?![\/\\])[\w\-\/?=&.%]*$/.test(rawNext) ? rawNext : "/onboarding";
 
   if (code) {
     const cookieStore = await cookies();
@@ -45,5 +48,5 @@ export async function GET(request: Request) {
     return NextResponse.redirect(target.toString());
   }
 
-  return NextResponse.redirect(`${origin}${next}`);
+  return NextResponse.redirect(new URL(next, origin).toString());
 }

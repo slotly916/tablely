@@ -780,8 +780,10 @@ function RegisterModal({ onClose, pilot }: { onClose: () => void; pilot: PilotSt
         body: JSON.stringify({ name, email, password }),
       });
       const data = await res.json();
-      if (data.error) { setStatus("error"); setErrorMsg(data.error); return; }
-      setStatus("success");
+      if (!res.ok || data.error) { setStatus("error"); setErrorMsg(data.error || "Registrierung fehlgeschlagen."); return; }
+      // Weiter zur Code-Eingabe (E-Mail-Bestaetigung per Code statt Link).
+      try { sessionStorage.setItem("butlery_verify_email", email.trim().toLowerCase()); } catch {}
+      window.location.href = "/verify";
     } catch { setStatus("error"); setErrorMsg("Verbindungsfehler."); }
   }
 

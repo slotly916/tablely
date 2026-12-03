@@ -1,17 +1,20 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import AppShell from "@/components/AppShell";
-import { Btn, Field, Icon } from "@/components/DashboardUi";
+import { Btn, Field } from "@/components/DashboardUi";
+import { rememberVerifyEmail } from "@/lib/verifyEmail";
 import { GoogleIcon } from "@/components/GoogleIcon";
 
 export default function Register() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [status, setStatus] = useState<"idle"|"loading"|"success"|"error">("idle");
+  const [status, setStatus] = useState<"idle"|"loading"|"error">("idle");
   const [errorMsg, setErrorMsg] = useState("");
+  const router = useRouter();
 
   async function handleGoogleLogin() {
     setErrorMsg("");
@@ -19,7 +22,7 @@ export default function Register() {
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
-        redirectTo: `${window.location.origin}/onboarding`,
+        redirectTo: `${window.location.origin}/callback?next=/onboarding`,
       },
     });
     if (error) {
@@ -42,44 +45,28 @@ export default function Register() {
     setStatus("loading");
     setErrorMsg("");
 
-    const supabase = createClient();
-    const { error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        data: { full_name: name },
-        emailRedirectTo: `${window.location.origin}/onboarding`,
-      },
-    });
-
-    if (error) {
+    // Server-Route prueft Wegwerf-Adressen und schickt den Bestaetigungscode.
+    // Die Willkommensmail kommt erst nach dem Onboarding.
+    try {
+      const res = await fetch("/api/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, email, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) {
+        setStatus("error");
+        setErrorMsg(data.error || "Registrierung fehlgeschlagen. Bitte versuche es nochmal.");
+        return;
+      }
+    } catch {
       setStatus("error");
-      setErrorMsg(error.message);
+      setErrorMsg("Verbindungsfehler. Bitte prüfe deine Internetverbindung.");
       return;
     }
 
-    // Willkommensmail senden
-    try {
-      await fetch("/api/welcome-email", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, name, restaurantName: name + "s Restaurant" }),
-      });
-    } catch {}
-
-    setStatus("success");
-  }
-
-  if (status === "success") {
-    return (
-      <AppShell width="sm">
-        <div className="app-card center">
-          <span className="ok-mark"><Icon name="check" size={24} /></span>
-          <h1 className="app-title">E-Mail bestätigen</h1>
-          <p className="app-sub">Ich habe dir einen Bestätigungslink an <strong>{email}</strong> geschickt. Ein Klick darauf, dann geht es mit der Einrichtung weiter.</p>
-        </div>
-      </AppShell>
-    );
+    rememberVerifyEmail(email);
+    router.push("/verify");
   }
 
   return (

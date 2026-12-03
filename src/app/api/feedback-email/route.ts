@@ -1,11 +1,22 @@
 import { NextResponse } from "next/server";
 import { Resend } from "resend";
+import { hasCronSecret } from "@/lib/serverAuth";
+import { cleanSubject, escapeHtml } from "@/lib/adminMail";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
-
+// Nur intern aus /api/cron aufrufbar (Bearer CRON_SECRET). Vorher war die
+// Route ein offenes Mail-Relay mit frei waehlbarem Link (googleReviewUrl).
 export async function POST(req: Request) {
+  if (!hasCronSecret(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const resend = new Resend(process.env.RESEND_API_KEY);
   const body = await req.json();
-  const { email, guestName, restaurantName, reservationId, googleReviewUrl } = body;
+  const email: string = body.email;
+  const guestName = escapeHtml(body.guestName);
+  const restaurantName = escapeHtml(body.restaurantName);
+  const reservationId = encodeURIComponent(String(body.reservationId || ""));
+  // Nur echte Google-Links zulassen.
+  const googleReviewUrl = /^https:\/\/(search\.google\.com|g\.page|www\.google\.com|maps\.app\.goo\.gl)\//.test(String(body.googleReviewUrl || ""))
+    ? escapeHtml(body.googleReviewUrl)
+    : "";
 
   const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://tablely.at";
 
@@ -17,7 +28,7 @@ export async function POST(req: Request) {
     return baseUrl + "/feedback/" + reservationId + "?rating=" + rating;
   }
 
-  const subject = "Wie war's bei " + restaurantName + "? - Wir freuen uns auf dein Feedback";
+  const subject = cleanSubject("Wie war's bei " + String(body.restaurantName || "") + "? Wir freuen uns auf dein Feedback");
 
   const html = '<!DOCTYPE html><html><head><meta charset="utf-8"></head>' +
     '<body style="margin:0;padding:0;background:#F5F0EB;font-family:Arial,sans-serif;">' +

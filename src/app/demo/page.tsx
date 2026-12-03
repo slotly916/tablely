@@ -63,7 +63,7 @@ export default function DemoPage() {
   const loadData = useCallback(async () => {
     const supabase = createClient();
 
-    const { data: rest, error: restErr } = await supabase.from("restaurants").select("*").eq("slug", DEMO_SLUG).single();
+    const { data: rest, error: restErr } = await supabase.from("restaurants_public").select("*").eq("slug", DEMO_SLUG).single();
     // Frueher wurde hier nur "return" gemacht — die Demo blieb dann ewig im Spinner.
     if (restErr || !rest) {
       console.error("Demo-Restaurant laden fehlgeschlagen:", restErr);
@@ -75,8 +75,9 @@ export default function DemoPage() {
     setRestaurantName(rest.name);
     setRestaurantObj(rest);
 
-    const { data: res, error: resErr } = await supabase.from("reservations").select("*")
-      .eq("restaurant_id", rest.id).order("date").order("time");
+    // Demo-Besucher duerfen reservations nicht direkt lesen. Die Funktion
+    // liefert die Demo-Reservierungen ohne Telefonnummer und Mail.
+    const { data: res, error: resErr } = await supabase.rpc("demo_reservations");
     if (resErr) {
       console.error("Demo-Reservierungen laden fehlgeschlagen:", resErr);
       setLoadError(errorText("Die Reservierungen der Demo konnten nicht geladen werden.", resErr));
@@ -99,22 +100,17 @@ export default function DemoPage() {
 
   useEffect(() => { loadData(); }, [loadData]);
 
+  // Live-Aktualisierung per Abfrage alle 5 s. Realtime (postgres_changes)
+  // liefert Demo-Besuchern nichts mehr, weil sie reservations nicht lesen duerfen.
   useEffect(() => {
     if (!restaurantId) return;
     const supabase = createClient();
-    const ch = supabase.channel("demo-live")
-      .on("postgres_changes", {event:"INSERT",schema:"public",table:"reservations"}, (payload) => {
-        const r = payload.new as Reservation;
-        if (r.restaurant_id !== restaurantId) return;
-        setReservations(prev => [r, ...prev]);
-      })
-      .on("postgres_changes", {event:"UPDATE",schema:"public",table:"reservations"}, (payload) => {
-        const r = payload.new as Reservation;
-        if (r.restaurant_id !== restaurantId) return;
-        setReservations(prev => prev.map(x => x.id===r.id ? r : x));
-      })
-      .subscribe();
-    return () => { supabase.removeChannel(ch); };
+    const id = setInterval(async () => {
+      if (document.hidden) return;
+      const { data, error } = await supabase.rpc("demo_reservations");
+      if (!error && data) setReservations(data as Reservation[]);
+    }, 5000);
+    return () => clearInterval(id);
   }, [restaurantId]);
 
   async function updateStatus(id: string, status: string) {
