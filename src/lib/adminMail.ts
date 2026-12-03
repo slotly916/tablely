@@ -1,5 +1,13 @@
 import { Resend } from "resend";
 
+// EMPFAENGER interner Mails, an EINER Stelle. Vorher stand in jeder Route
+// eine eigene @tablely.at-Adresse, und nach dem Umzug auf butlery.at kam das
+// Kontaktformular nicht mehr an. Per Env in Vercel ueberschreibbar.
+// (Der ABSENDER bleibt noreply@send.tablely.at: das ist die bei Resend
+// verifizierte Domain, siehe CLAUDE.md.)
+export const CONTACT_INBOX = process.env.CONTACT_EMAIL || "info@butlery.at";
+export const ADMIN_INBOX = process.env.ADMIN_NOTIFY_EMAIL || "michael@butlery.at";
+
 // Nutzereingaben NIE ungefiltert in HTML-Mails setzen — sonst kann jeder
 // Links/Formulare in Mails einschleusen, die von unserer Domain kommen.
 export function escapeHtml(v: unknown): string {
@@ -37,7 +45,7 @@ export async function sendAdminNotification(n: AdminNotice): Promise<void> {
     ];
     await resend.emails.send({
       from: "Butlery <noreply@send.tablely.at>",
-      to: "michael@tablely.at",
+      to: ADMIN_INBOX,
       subject: cleanSubject(`${n.event || "Neue Registrierung"}: ${n.restaurantName}`),
       html: `<!DOCTYPE html><html><head><meta charset="utf-8"></head>
 <body style="margin:0;padding:0;background:#F5F6F8;font-family:Arial,sans-serif;">
@@ -55,7 +63,7 @@ export async function sendAdminNotification(n: AdminNotice): Promise<void> {
           <span style="font-weight:500;color:#1A1A2E;">${escapeHtml(v)}</span>
         </div>`).join("")}
       </div>
-      <a href="https://tablely.at/admin" style="display:block;background:#FF5C35;color:#fff;text-align:center;padding:12px;border-radius:10px;font-size:14px;font-weight:500;text-decoration:none;">Im Admin Panel ansehen</a>
+      <a href="https://www.butlery.at/admin" style="display:block;background:#FF5C35;color:#fff;text-align:center;padding:12px;border-radius:10px;font-size:14px;font-weight:500;text-decoration:none;">Im Admin Panel ansehen</a>
     </div>
   </div>
 </body></html>`,

@@ -1,20 +1,28 @@
 import { NextResponse } from "next/server";
 import { Resend } from "resend";
-
-const resend = new Resend(process.env.RESEND_API_KEY);
+import { CONTACT_INBOX, cleanSubject, escapeHtml } from "@/lib/adminMail";
+import { clientIp, rateLimit } from "@/lib/rateLimit";
 
 export async function POST(req: Request) {
   try {
-    const { name, phone, restaurantName } = await req.json();
+    if (!rateLimit(`request-number:${clientIp(req)}`, 5, 60 * 60 * 1000)) {
+      return NextResponse.json({ error: "Zu viele Anfragen. Bitte später nochmal." }, { status: 429 });
+    }
+    const body = await req.json();
+    // Eingaben begrenzen und fuer HTML entschaerfen (vorher ungefiltert im Mail-HTML).
+    const name = escapeHtml(String(body.name || "").trim().slice(0, 120));
+    const phone = escapeHtml(String(body.phone || "").trim().slice(0, 40));
+    const restaurantName = escapeHtml(String(body.restaurantName || "").trim().slice(0, 160));
 
     if (!name || !phone) {
       return NextResponse.json({ error: "Name und Telefon erforderlich" }, { status: 400 });
     }
 
-    await resend.emails.send({
+    const resend = new Resend(process.env.RESEND_API_KEY);
+    const { error: sendErr } = await resend.emails.send({
       from: "Butlery <noreply@send.tablely.at>",
-      to: "info@tablely.at",
-      subject: `Neue Nummer-Anfrage: ${name}`,
+      to: CONTACT_INBOX,
+      subject: cleanSubject(`Neue Nummer-Anfrage: ${String(body.name || "")}`),
       html: `
 <!DOCTYPE html>
 <html>
@@ -36,8 +44,13 @@ export async function POST(req: Request) {
 </html>`,
     });
 
+    if (sendErr) {
+      console.error("Nummer-Anfrage: Versand fehlgeschlagen:", sendErr);
+      return NextResponse.json({ error: "Senden fehlgeschlagen" }, { status: 502 });
+    }
     return NextResponse.json({ ok: true });
   } catch (err) {
+    console.error("Nummer-Anfrage: Fehler:", err);
     return NextResponse.json({ error: "Senden fehlgeschlagen" }, { status: 500 });
   }
 }

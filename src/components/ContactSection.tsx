@@ -5,7 +5,7 @@ import { CONTACT } from "@/components/PageShell";
 
 /* ============================================================================
    KONTAKT: direkte Wege (E-Mail, Telefon, WhatsApp) und ein Formular, das
-   ueber /api/contact an info@tablely.at geht. Steht auf der Landing unter
+   ueber /api/contact an info@butlery.at (CONTACT_INBOX in src/lib/adminMail.ts) geht. Steht auf der Landing unter
    #kontakt; Styles in src/app/site.css (s-contact, s-form).
    ========================================================================== */
 

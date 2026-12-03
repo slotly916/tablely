@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { Resend } from "resend";
+import { CONTACT_INBOX } from "@/lib/adminMail";
 
-/* Kontaktformular (Landing #kontakt). Schickt eine Mail an info@tablely.at
+/* Kontaktformular (Landing #kontakt). Schickt eine Mail an CONTACT_INBOX (info@butlery.at)
    mit Antwortadresse des Absenders. Honeypot-Feld "website": fuellt ein Bot
    es aus, antworten wir mit ok, ohne zu senden. */
 
@@ -72,7 +73,7 @@ export async function POST(req: Request) {
     const resend = new Resend(apiKey);
     const { error } = await resend.emails.send({
       from: "Butlery <noreply@send.tablely.at>",
-      to: "info@tablely.at",
+      to: CONTACT_INBOX,
       replyTo: email,
       subject: `Kontaktanfrage: ${name}${restaurant ? ` · ${restaurant}` : ""}`,
       text,
