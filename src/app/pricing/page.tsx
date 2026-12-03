@@ -100,7 +100,7 @@ export default function Pricing() {
     <PageShell current="/pricing">
       <div className="s-wrap">
         <header className="s-hero s-center">
-          <span className="s-pill"><i/>Spezialist für Restaurants im DACH-Raum</span>
+          <span className="s-kicker">Spezialist für Restaurants im DACH-Raum</span>
           <h1 className="s-h1" style={{ marginTop: 18 }}>Schluss mit verlorenen Reservierungen.<br/>Ein Plan für jede Größe.</h1>
           <p className="s-lead">Eine einzige verpasste Reservierung für vier Personen pro Woche kostet oft mehr als Butlery. Sieh es nicht als Kosten, sondern als <span className="s-strong">Schutz vor Umsatzverlust</span>.</p>
           {/* Belege ausschliesslich nachpruefbar: die Presseberichte sind

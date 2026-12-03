@@ -44,8 +44,7 @@ export default function PressePage() {
     <PageShell current="/presse">
       <div className="s-wrap narrow">
         <header className="s-hero">
-          <span className="s-pill"><i/>Presse</span>
-          <h1 className="s-h1" style={{ marginTop: 18 }}>Butlery in den Medien.</h1>
+          <h1 className="s-h1">Butlery in den Medien.</h1>
           <p className="s-lead">Was über Butlery und den Gründer Michael Kleinlercher berichtet wird, von der Tiroler Tageszeitung bis zum ORF.</p>
         </header>
 

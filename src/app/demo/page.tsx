@@ -197,7 +197,7 @@ export default function DemoPage() {
 
       <div className="s-wrap">
         <header className="s-hero s-center">
-          <span className="s-pill"><i/>Interaktive Demo</span>
+          <span className="s-kicker">Interaktive Demo</span>
           <h1 className="s-h1" style={{ marginTop: 18 }}>Buch oben, sieh es sofort unten.</h1>
           <p className="s-lead" style={{ margin: "20px auto 0" }}>Reserviere auf dem iPhone oder per WhatsApp. Die Buchung erscheint im selben Moment im Dashboard auf dem iPad, so wie bei einem echten Restaurant.</p>
           <div style={{ display: "flex", gap: 12, justifyContent: "center", flexWrap: "wrap", marginTop: 28 }}>

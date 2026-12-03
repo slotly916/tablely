@@ -66,8 +66,7 @@
 .s-btn-ghost:hover:not(:disabled) { border-color: var(--border-strong); background: var(--paper-alt); }
 .s-sec.dark .s-btn-ghost { color: #fff; border-color: var(--white-a12); }
 .s-sec.dark .s-btn-ghost:hover:not(:disabled) { border-color: var(--white-a45); background: var(--white-a06); }
-.s-pill { display: inline-flex; align-items: center; gap: 8px; border-radius: var(--r-pill); padding: 7px 15px; font-size: 12.5px; font-weight: 600; line-height: 1.3; background: var(--orange-a10); color: var(--orange); }
-.s-pill i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.s-kicker { display: block; font-size: 13.5px; font-weight: 500; line-height: 1.4; color: var(--muted); }
 .s-link { color: var(--orange); text-decoration: none; font-weight: 500; }
 .s-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .s-arrow { display: inline-flex; align-items: center; gap: 8px; color: var(--dark); font-weight: 500; text-decoration: none; font-size: 14.5px; transition: gap var(--dur-ui) var(--ease); }

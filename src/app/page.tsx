@@ -116,53 +116,41 @@ function usePilotStatus(): PilotStatus {
 function getOffer(status: PilotStatus) {
   if (status.phase === "flash") {
     return {
-      sectionBadge: "Die 3 Pilotplätze sind vergeben",
-      sectionHead1: "30 Tage gratis.",
-      sectionHead2: "Aber nur noch 48 Stunden.",
+      sectionNote: "",
       sectionBody: "Die 6 Monate für die ersten drei Restaurants sind weg. Wer sich in den nächsten 48 Stunden meldet, bekommt Butlery trotzdem noch 30 Tage komplett kostenlos. Danach gelten die normalen 14 Tage.",
       bullets: ["30 Tage komplett gratis", "Ich richte dir alles selbst ein", "Bei Fragen rufst du mich an"],
-      ctaBadge: "48-Stunden-Aktion",
       ctaHead1: "30 Tage gratis.",
       ctaHead2: "Nur noch 48 Stunden.",
-      ctaBody: "Die Pilotplätze sind weg. In den nächsten 48 Stunden bekommst du Butlery noch 30 Tage komplett kostenlos, eingerichtet von mir persönlich.",
       cta: "Jetzt 30 Tage sichern",
       modalHead: "30 Tage gratis sichern",
-      modalBadge: "Nur noch 48 Stunden",
+      modalSub: "Nur noch 48 Stunden",
       modalFine: "30 Tage Butlery gratis. Danach die normalen 14 Tage.",
     };
   }
   if (status.phase === "normal") {
     return {
-      sectionBadge: "Jetzt kostenlos testen",
-      sectionHead1: "14 Tage gratis.",
-      sectionHead2: "Ohne Risiko.",
+      sectionNote: "",
       sectionBody: "Teste Butlery 14 Tage komplett kostenlos: alle Funktionen, keine Kreditkarte, keine Verpflichtung. Eingerichtet wird trotzdem persönlich mit dir.",
       bullets: ["14 Tage komplett gratis", "Ich richte dir alles selbst ein", "Bei Fragen rufst du mich an"],
-      ctaBadge: "Keine Kreditkarte nötig",
       ctaHead1: "14 Tage gratis.",
       ctaHead2: "Ohne Risiko.",
-      ctaBody: "Teste Butlery 14 Tage komplett kostenlos: alle Funktionen, keine Kreditkarte, keine Verpflichtung. Willst du danach nicht weitermachen, musst du gar nichts tun.",
       cta: "14 Tage kostenlos testen",
       modalHead: "14 Tage kostenlos testen",
-      modalBadge: "Keine Kreditkarte nötig",
+      modalSub: "Keine Kreditkarte nötig",
       modalFine: "14 Tage Butlery gratis testen. Alle Funktionen außer KI Telefon, die ist noch in Arbeit.",
     };
   }
   const left = Math.max(0, Math.min(3, status.spotsLeft));
   const spots = left <= 1 ? "Nur mehr 1 Platz frei" : `Noch ${left} von 3 Plätzen frei`;
   return {
-    sectionBadge: spots,
-    sectionHead1: "Die ersten 3.",
-    sectionHead2: "Pilotprogramm Osttirol.",
+    sectionNote: spots,
     sectionBody: "Bevor Butlery in ganz Österreich losgeht, gebe ich zuerst meiner Heimat etwas zurück. Ich suche drei Restaurants in Osttirol, die ab sofort keinen Anruf mehr verpassen. Ihr bekommt sechs Monate gratis, ich bekomme ehrliches Feedback.",
     bullets: ["6 Monate komplett gratis", "Ich richte dir alles selbst ein", "Bei Fragen rufst du mich an"],
-    ctaBadge: spots,
     ctaHead1: "6 Monate gratis.",
     ctaHead2: "Nur für die ersten 3.",
-    ctaBody: "Die ersten drei Restaurants, die sich melden, bekommen Butlery sechs Monate komplett kostenlos. Ich komme vorbei, richte alles ein und bleibe erreichbar, auch nach dem ersten Abend.",
     cta: "Jetzt Platz sichern",
     modalHead: "6 Monate gratis sichern",
-    modalBadge: spots,
+    modalSub: spots,
     modalFine: "Die ersten 3 Restaurants: 6 Monate gratis, eingerichtet von mir. Alle Funktionen außer KI Telefon, die ist noch in Arbeit.",
   };
 }
@@ -272,21 +260,21 @@ function Tilt({ children, className, style }: { children: React.ReactNode; class
 
 const STEPS = [
   {
-    pill:"WhatsApp KI", dot:"var(--whatsapp)", color:"#1A9D52", bg:"rgba(37,211,102,.1)",
+    kicker:"WhatsApp",
     h:<>Der Gast schreibt,<br/>wie er redet.</>,
     p:"Datum, Uhrzeit, Personen: die KI fragt nach, was fehlt, und bestätigt in Sekunden. Um Mitternacht genauso wie um sechs.",
     img:"/mockups/whatsapp.webp", iw:458, ih:928,
     alt:"WhatsApp-Chat auf dem iPhone: der Gast fragt nach einem Tisch, der Butlery-Assistent bestätigt die Reservierung",
   },
   {
-    pill:"Online Buchung", dot:"var(--dark)", color:"var(--dark)", bg:"var(--dark-a06)",
+    kicker:"Buchungsseite",
     h:<>Dein Link für<br/>Instagram und Google.</>,
     p:"Datum, Uhrzeit, Personenzahl, fertig. Nach 30 Sekunden steht die Reservierung bei dir im Dashboard, auch um drei Uhr früh.",
     img:"/mockups/booking.webp", iw:502, ih:1010,
     alt:"Buchungsseite von Butlery auf dem iPhone: Kalender und Auswahl der Personenzahl",
   },
   {
-    pill:"KI Telefon · bald", dot:"var(--orange)", color:"var(--orange)", bg:"var(--orange-a10)",
+    kicker:"Telefon · bald",
     h:<>Es läutet.<br/>Die KI hebt ab.</>,
     p:"Mitten im Service nimmt sie Tag, Uhrzeit und Personen auf und trägt den Tisch ein. Diese Funktion ist gerade in Arbeit.",
     img:"/mockups/tel.webp", iw:458, ih:928,
@@ -296,7 +284,7 @@ const STEPS = [
 
 type HeroProps = {
   mode: StageMode;
-  badge: string;
+  offerLine: string;
   heroCta: string;
   onRegister: () => void;
   flash: React.ReactNode;
@@ -308,7 +296,7 @@ type HeroProps = {
    dazu, die Leiste fuellt sich. Danach faehrt alles eine Viewport-Hoehe lang
    mit hinaus (stage.exit). Ohne 3D (Mobil, Tablet, reduzierte Bewegung, kein
    WebGL): kein Pin, drei gefaecherte Mockup-Bilder, Schritte als Liste. */
-function Hero({ mode, badge, heroCta, onRegister, flash }: HeroProps) {
+function Hero({ mode, offerLine, heroCta, onRegister, flash }: HeroProps) {
   const ref = useRef<HTMLElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -414,7 +402,6 @@ function Hero({ mode, badge, heroCta, onRegister, flash }: HeroProps) {
       <div className="wrap hero-wrap">
         <div className="hero-intro hero-in">
           <div className="hero-rename"><RenameMark/></div>
-          <span className="pill pill-orange"><i/>{badge}</span>
           <h1 className="display h1">Dein Restaurant<br/>auf Autopilot.</h1>
           <p className="lead hero-lead">
             WhatsApp, Buchungsseite und bald das Telefon: Butlery nimmt Reservierungen an, trägt sie ein und erinnert deine Gäste. Du hast die Hände frei für das, was vor dir steht.
@@ -424,7 +411,7 @@ function Hero({ mode, badge, heroCta, onRegister, flash }: HeroProps) {
             <button className="btn btn-primary btn-lg" onClick={onRegister}>{heroCta}</button>
             <a href="/demo" className="btn btn-ghost btn-lg link-arrow">Erst selbst ausprobieren {arrow}</a>
           </div>
-          <p className="small hero-fine">Keine Kreditkarte · Danach <a href="/pricing">129 €/Monat</a> · monatlich kündbar</p>
+          <p className="small hero-fine">{offerLine ? <><strong>{offerLine}</strong> · danach </> : "Keine Kreditkarte · danach "}<a href="/pricing">129 €/Monat</a> · monatlich kündbar{offerLine ? " · keine Kreditkarte" : ""}</p>
         </div>
 
         {/* Faecher aus drei Mockups: Mobil, Tablet, ohne WebGL und bis die
@@ -437,7 +424,7 @@ function Hero({ mode, badge, heroCta, onRegister, flash }: HeroProps) {
         <div className="hero-steps">
           {STEPS.map((s, i) => (
             <div key={i} className="hero-step" data-i={i}>
-              <span className="pill" style={{background:s.bg,color:s.color}}><i style={{background:s.dot}}/>{s.pill}</span>
+              <span className="kicker">{s.kicker}</span>
               <h2 className="h3">{s.h}</h2>
               <p className="body">{s.p}</p>
             </div>
@@ -556,7 +543,7 @@ function Evening({ mode }: { mode: StageMode }) {
               )}
               {m.kind === "tel" && (
                 <div className="tel-card">
-                  <span className="pill pill-orange"><i/>KI Telefon · bald</span>
+                  <span className="kicker">KI Telefon · bald</span>
                   <PhoneSteps/>
                 </div>
               )}
@@ -821,10 +808,7 @@ function RegisterModal({ onClose, pilot }: { onClose: () => void; pilot: PilotSt
               <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"23px",fontWeight:700,color:"#1A1A2E",letterSpacing:"-0.013em"}}>{offer.modalHead}</h2>
               <button onClick={onClose} style={{background:"transparent",border:"none",color:"var(--muted)",cursor:"pointer",fontSize:"20px",lineHeight:1}}>✕</button>
             </div>
-            <div style={{display:"inline-flex",alignItems:"center",gap:"6px",background:"rgba(255,92,53,.07)",borderRadius:"100px",padding:"5px 13px",marginBottom:"22px"}}>
-              <div style={{width:"5px",height:"5px",borderRadius:"50%",background:"#FF5C35"}}/>
-              <span style={{fontSize:"11px",color:"#FF5C35",fontWeight:600}}>{offer.modalBadge}</span>
-            </div>
+            <p style={{fontSize:"13.5px",color:"var(--muted)",margin:"0 0 22px",lineHeight:1.5}}>{offer.modalSub}</p>
             <button onClick={handleGoogleLogin} className="btn-hover-light" style={{
               width:"100%",display:"flex",alignItems:"center",justifyContent:"center",gap:"10px",
               padding:"13px",borderRadius:"100px",border:"1px solid var(--border)",background:"#fff",
@@ -918,13 +902,10 @@ function PilotPopup({ onClose, onRegister, status }: { onClose: () => void; onRe
         </button>
 
 
-        <div style={{position:"relative"}}>
+        {/* Oben etwas Luft, damit die Ueberschrift nicht in den Schliessen-Knopf laeuft */}
+        <div style={{position:"relative",paddingTop:"22px"}}>
           {status.phase === "flash" && status.deadline ? (
             <>
-              <div style={{display:"inline-flex",alignItems:"center",gap:"7px",background:"rgba(255,92,53,.12)",borderRadius:"100px",padding:"6px 15px",marginBottom:"22px"}}>
-                <div style={{width:"6px",height:"6px",borderRadius:"50%",background:"#FF5C35",flexShrink:0}}/>
-                <span style={{fontSize:"12px",color:"#FF5C35",fontWeight:600}}>Die 3 Pilotplätze sind vergeben</span>
-              </div>
               <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(26px,4vw,36px)",fontWeight:700,color:"#FFFFFF",letterSpacing:"-0.033em",lineHeight:1.12,marginBottom:"16px"}}>
                 Die 6 Monate sind weg.<br/><span style={{color:"#FF5C35"}}>Das hier noch nicht.</span>
               </h2>
@@ -942,10 +923,6 @@ function PilotPopup({ onClose, onRegister, status }: { onClose: () => void; onRe
             </>
           ) : status.phase === "normal" ? (
             <>
-              <div style={{display:"inline-flex",alignItems:"center",gap:"7px",background:"rgba(255,92,53,.12)",borderRadius:"100px",padding:"6px 15px",marginBottom:"22px"}}>
-                <div style={{width:"6px",height:"6px",borderRadius:"50%",background:"#FF5C35",flexShrink:0}}/>
-                <span style={{fontSize:"12px",color:"#FF5C35",fontWeight:600}}>Jetzt kostenlos testen</span>
-              </div>
               <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(26px,4vw,36px)",fontWeight:700,color:"#FFFFFF",letterSpacing:"-0.033em",lineHeight:1.12,marginBottom:"18px"}}>
                 14 Tage gratis.<br/><span style={{color:"#FF5C35"}}>Ohne Risiko.</span>
               </h2>
@@ -959,32 +936,12 @@ function PilotPopup({ onClose, onRegister, status }: { onClose: () => void; onRe
             </>
           ) : (
             <>
-              <div style={{display:"inline-flex",alignItems:"center",gap:"7px",background:"rgba(255,92,53,.12)",borderRadius:"100px",padding:"6px 15px",marginBottom:"22px"}}>
-                <div style={{width:"6px",height:"6px",borderRadius:"50%",background:"#FF5C35",flexShrink:0}}/>
-                <span style={{fontSize:"12px",color:"#FF5C35",fontWeight:600}}>
-                  {status.spotsLeft <= 1 ? "Nur mehr 1 Platz frei" : status.spotsLeft === 2 ? "Nur mehr 2 Plätze frei" : "Nur die ersten 3 Restaurants"}
-                </span>
-              </div>
               <h2 style={{fontFamily:"var(--font-playfair),serif",fontSize:"clamp(26px,4vw,36px)",fontWeight:700,color:"#FFFFFF",letterSpacing:"-0.033em",lineHeight:1.12,marginBottom:"18px"}}>
                 6 Monate gratis.<br/><span style={{color:"#FF5C35"}}>Eingerichtet von mir.</span>
               </h2>
               <p style={{color:"rgba(255,255,255,.6)",fontSize:"15.5px",lineHeight:1.75,fontWeight:300,maxWidth:"400px",margin:"0 auto 28px"}}>
-                Die ersten drei Restaurants, die sich melden, bekommen Butlery sechs Monate komplett kostenlos. Ich komme vorbei, richte alles ein und bleibe erreichbar.
+                {status.spotsLeft <= 1 ? "Nur mehr ein Platz ist frei. " : status.spotsLeft === 2 ? "Nur mehr zwei Plätze sind frei. " : ""}Die ersten drei Restaurants, die sich melden, bekommen Butlery sechs Monate komplett kostenlos. Ich komme vorbei, richte Tische, Zeiten und Nummer selbst ein und bleibe erreichbar. Wenn etwas nicht passt, rufst du mich an.
               </p>
-              <div style={{display:"flex",flexDirection:"column",gap:"11px",marginBottom:"30px",textAlign:"left",maxWidth:"340px",marginLeft:"auto",marginRight:"auto"}}>
-                {[
-                  "6 Monate Butlery komplett gratis",
-                  "Tische, Zeiten, Nummer: mache ich",
-                  "Bei Fragen rufst du mich an",
-                ].map((t,i)=>(
-                  <div key={i} style={{display:"flex",alignItems:"center",gap:"11px"}}>
-                    <div style={{width:"20px",height:"20px",borderRadius:"50%",background:"rgba(255,92,53,.15)",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-                      <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M1.5 5l2.5 2.5 4.5-4.5" stroke="#FF5C35" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                    </div>
-                    <span style={{fontSize:"14px",color:"rgba(255,255,255,.85)",fontWeight:500}}>{t}</span>
-                  </div>
-                ))}
-              </div>
               <button onClick={onRegister} className="btn-hover-primary" style={{width:"100%",background:"#FF5C35",color:"#fff",border:"none",padding:"16px",borderRadius:"100px",fontSize:"16px",fontWeight:500,cursor:"pointer",fontFamily:"inherit",marginBottom:"14px"}}>
                 Jetzt Platz sichern
               </button>
@@ -1063,11 +1020,12 @@ strong{color:var(--dark);font-weight:600;}
 .icon-btn:active{transform:scale(.94);}
 .input-soft{width:100%;padding:13px 16px;border:1px solid var(--border);border-radius:var(--r-sm);font-size:14px;font-family:inherit;background:#fff;color:var(--dark);outline:none;transition:border-color var(--dur-fast) ease,box-shadow var(--dur-fast) ease;}
 .input-soft:focus{border-color:var(--orange);box-shadow:0 0 0 3px var(--orange-a10);}
-.pill{display:inline-flex;align-items:center;gap:8px;border-radius:var(--r-pill);padding:7px 15px;font-size:12.5px;font-weight:600;line-height:1.3;}
-.pill i{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none;}
-.pill-orange{background:var(--orange-a10);color:var(--orange);}
-.on-dark .pill-orange{background:var(--orange-a12);}
-.pill-dark{background:var(--dark);color:#fff;padding:13px 24px 13px 16px;font-size:14px;font-weight:500;gap:12px;}
+/* Kicker: kleine Zeile ueber einer Ueberschrift, reiner Text ohne Kapsel
+   und ohne Punkt. Die fruehere Pille (und die Haekchen-Chips im CTA) sind
+   raus, weil sie nach KI-Baukasten aussahen. Block, damit Reveal sie
+   verschieben kann. */
+.kicker{display:block;font-size:13.5px;font-weight:500;line-height:1.4;color:var(--muted);}
+.on-dark .kicker{color:var(--white-a62);}
 
 /* ---- Scroll-Reveal Ausgangszustand ---- */
 .rv{opacity:0;}
@@ -1108,6 +1066,7 @@ strong{color:var(--dark);font-weight:600;}
 .hero-lead{max-width:600px;margin:0 auto;font-size:clamp(16px,1.2vw,18px);}
 .hero-ctas{display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;margin-top:24px;}
 .hero-fine{margin-top:12px;color:var(--white-a62);}
+.hero-fine strong{color:#fff;font-weight:500;}
 .hero-fine a{color:#fff;text-decoration:underline;text-underline-offset:3px;}
 /* Faecher: steht unten mittig, dort erscheinen auch die 3D-Geraete. */
 .hero-fan{position:relative;display:flex;justify-content:center;align-items:flex-end;gap:0;margin:40px auto 0;max-width:900px;perspective:1600px;transition:opacity var(--dur-reveal) var(--ease);}
@@ -1122,7 +1081,7 @@ strong{color:var(--dark);font-weight:600;}
 .hero[data-mode="3d"] .hero-step{position:absolute;inset:0 0 60px 0;opacity:0;visibility:hidden;will-change:opacity,transform;}
 .hero[data-mode="3d"] .hero-intro{will-change:opacity,transform;}
 .hero[data-mode="3d"] .hero-rail{opacity:0;}
-.hero-step .pill{margin-bottom:18px;}
+.hero-step .kicker{margin-bottom:16px;}
 .hero-step .h3{margin-bottom:14px;color:#fff;}
 .hero-step .body{max-width:480px;color:var(--white-a62);}
 .hero-rail{display:flex;gap:8px;position:absolute;left:0;bottom:0;}
@@ -1174,12 +1133,12 @@ strong{color:var(--dark);font-weight:600;}
 .wa-head{background:#202C33;padding:13px 17px;display:flex;align-items:center;gap:11px;border-bottom:1px solid var(--white-a06);}
 .wa-avatar{width:36px;height:36px;border-radius:50%;background:var(--whatsapp);display:flex;align-items:center;justify-content:center;flex-shrink:0;}
 .tel-card{background:var(--paper);border:1px solid var(--border);border-radius:var(--r-lg);padding:24px;box-shadow:var(--shadow-hairline);}
-.tel-card .pill{margin-bottom:18px;}
+.tel-card .kicker{margin-bottom:16px;}
 
 /* ---- Statement ---- */
 .statement{color:#fff;text-align:center;}
 .statement .ink{color:var(--dark);}
-.statement .pill-dark{margin-top:36px;}
+.statement-sub{margin:30px auto 0;max-width:560px;font-size:clamp(16px,1.3vw,19px);line-height:1.5;font-weight:500;color:var(--dark);}
 
 /* ---- Dashboard mit Anmerkungen ---- */
 .anno-wrap{position:relative;}
@@ -1221,9 +1180,7 @@ strong{color:var(--dark);font-weight:600;}
 .numbers-note{max-width:620px;margin:28px auto 0;text-align:center;}
 
 /* ---- CTA ---- */
-.chips{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;}
-.chip{display:inline-flex;align-items:center;gap:9px;background:var(--white-a04);border:1px solid var(--white-a10);border-radius:var(--r-pill);padding:10px 18px;font-size:13.5px;color:var(--white-a85);font-weight:500;}
-.chip i{width:18px;height:18px;border-radius:50%;background:var(--orange-a18);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}
+.cta-terms{margin:0 auto 36px;max-width:640px;font-size:15.5px;font-weight:500;line-height:1.6;color:var(--white-a85);}
 
 /* ---- Footer ---- */
 .footer{padding:40px 0;border-top:1px solid var(--border);background:var(--paper);}
@@ -1335,14 +1292,16 @@ export default function Home() {
   }, []);
   useEffect(() => { if (stageMode === "3d") requestAnimationFrame(() => refreshScroll()); }, [stageMode]);
 
-  const badge = pilot.phase === "flash" ? "Pilotplätze vergeben. Jetzt 48 Stunden: 30 Tage gratis"
-    : pilot.phase === "normal" ? "14 Tage kostenlos testen"
-    : pilot.spotsLeft <= 1 ? "Nur mehr 1 Platz frei. 6 Monate gratis"
-    : pilot.spotsLeft === 2 ? "Nur mehr 2 Plätze frei. 6 Monate gratis"
-    : "Die ersten 3 Restaurants Osttirols bekommen 6 Monate gratis";
+  // Das Angebot steht in der Zeile unter den Hero-Knoepfen, nicht mehr als
+  // Kapsel ueber der H1. In der 48-Stunden-Phase traegt der Countdown-Knopf
+  // das Angebot, die Zeile bleibt dann neutral.
+  const offerLine = pilot.phase === "flash" ? ""
+    : pilot.phase === "normal" ? "14 Tage gratis"
+    : pilot.spotsLeft <= 1 ? "Nur mehr 1 Platz: 6 Monate gratis"
+    : pilot.spotsLeft === 2 ? "Noch 2 Plätze: 6 Monate gratis"
+    : "6 Monate gratis für die ersten 3 Restaurants Osttirols";
 
   const arrow = <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8h9M8.5 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>;
-  const tick = <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M1.5 5l2.5 2.5 4.5-4.5" stroke="var(--orange)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>;
 
   const flash = pilot.phase === "flash" && pilot.deadline ? (
     <button onClick={()=>setShowModal(true)} className="btn-hover-primary" style={{
@@ -1386,7 +1345,7 @@ export default function Home() {
       </nav>
 
       {/* ===== HERO: Buehne mit drei iPhones ===== */}
-      <Hero mode={stageMode} badge={badge} heroCta={heroCta} onRegister={()=>setShowModal(true)} flash={flash}/>
+      <Hero mode={stageMode} offerLine={offerLine} heroCta={heroCta} onRegister={()=>setShowModal(true)} flash={flash}/>
 
       {/* ===== PRESSE (erstes Element nach dem Hero: Bezug fuer Ausfahrt und Buehne) ===== */}
       <div className="wrap" data-press>
@@ -1426,10 +1385,7 @@ export default function Home() {
         <div className="wrap">
           <Reveal>
             <h2 className="h2 h2-xl">Kein Anruf.<br/>Kein Buch.<br/><span className="ink">Kein Chaos.</span></h2>
-            <span className="pill pill-dark">
-              <svg width="18" height="18" viewBox="0 0 22 22" fill="none" aria-hidden="true"><path d="M11 2l2.4 7.4H21l-6.2 4.5 2.4 7.4L11 17l-6.2 3.8 2.4-7.4L1 9.4h7.6z" stroke="var(--orange)" strokeWidth="1.5" strokeLinejoin="round"/></svg>
-              Der einzige Anbieter in Österreich, der alle drei Kanäle vereint.
-            </span>
+            <p className="statement-sub">Der einzige Anbieter in Österreich, der alle drei Kanäle vereint.</p>
           </Reveal>
         </div>
       </section>
@@ -1487,7 +1443,7 @@ export default function Home() {
           </div>
           <div className="founder-copy">
             <Reveal stagger>
-              <span data-rv className="pill pill-orange"><i/>Gebaut in Osttirol</span>
+              <span data-rv className="kicker">Gebaut in Osttirol</span>
               <h2 data-rv className="h2" style={{marginTop:"22px"}}>Ich bin Michael.<br/>Bei mir landest du nicht im Callcenter.</h2>
               <p data-rv className="body" style={{marginTop:"26px"}}>
                 19 Jahre, aufgewachsen in St. Veit im Defereggental, Unternehmer seit meinem 18. Geburtstag und nebenbei im letzten Lehrjahr. Vor Butlery habe ich eine Terminbuchung für Friseure gebaut und dabei gelernt: Eine Buchungsseite allein löst das Problem nicht. Die Leute rufen trotzdem an.
@@ -1551,17 +1507,12 @@ export default function Home() {
       <section id="cta" className="sec dark on-dark">
         <div className="wrap" style={{maxWidth:"860px",textAlign:"center"}}>
           <Reveal stagger>
-            <span data-rv className="pill pill-orange"><i/>{offer.sectionBadge}</span>
-            <h2 data-rv className="h2 h2-xl" style={{marginTop:"26px"}}>{offer.ctaHead1}<br/><span className="accent">{offer.ctaHead2}</span></h2>
-            <p data-rv className="lead" style={{maxWidth:"600px",margin:"26px auto 32px"}}>{offer.sectionBody}</p>
-            <div data-rv className="chips" style={{marginBottom:"40px"}}>
-              {offer.bullets.map((t,i)=>(
-                <span key={i} className="chip"><i>{tick}</i>{t}</span>
-              ))}
-            </div>
+            <h2 data-rv className="h2 h2-xl">{offer.ctaHead1}<br/><span className="accent">{offer.ctaHead2}</span></h2>
+            <p data-rv className="lead" style={{maxWidth:"600px",margin:"26px auto 28px"}}>{offer.sectionBody}</p>
+            <p data-rv className="cta-terms">{offer.bullets.join(" · ")}</p>
             <div data-rv>
               <button onClick={()=>setShowModal(true)} className="btn btn-primary btn-lg" style={{padding:"18px 42px"}}>{offer.cta}</button>
-              <p className="small" style={{marginTop:"16px"}}>Keine Kreditkarte. Keine Einrichtungsgebühr. Monatlich kündbar. Alle Funktionen außer KI Telefon, die ist noch in Arbeit.</p>
+              <p className="small" style={{marginTop:"16px"}}>{offer.sectionNote ? `${offer.sectionNote}. ` : ""}Keine Kreditkarte. Keine Einrichtungsgebühr. Monatlich kündbar. Alle Funktionen außer KI Telefon, die ist noch in Arbeit.</p>
             </div>
           </Reveal>
         </div>
